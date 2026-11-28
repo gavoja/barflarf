@@ -1,0 +1,51 @@
+# Build from the local checkout; no release tarball is required.
+pkgname=barflarf
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Local audio player with a seekable waveform and loudness normalization'
+arch=('x86_64')
+url='https://github.com/gavoja/barflarf'
+license=('LicenseRef-Unspecified' 'OFL-1.1')
+depends=('alsa-lib' 'fontconfig' 'glibc' 'hicolor-icon-theme' 'libgcc'
+         'libx11' 'libxcursor' 'libxi' 'libxkbcommon' 'libxkbcommon-x11' 'libxrandr')
+makedepends=('rust>=1.95' 'pkgconf')
+checkdepends=('desktop-file-utils')
+optdepends=('xorg-xwayland: run on a Wayland desktop'
+            'xdg-desktop-portal: file picker (also needs a FileChooser backend)')
+options=('!debug')
+
+prepare() {
+  cd "$startdir/.."
+  cargo fetch --locked --target x86_64-unknown-linux-gnu
+}
+
+_cargo() {
+  # Slint-generated Rust contains source locations inside the Cargo target dir.
+  local IFS=$'\x1f' flags=${CARGO_ENCODED_RUSTFLAGS-}
+  if [[ ! -v CARGO_ENCODED_RUSTFLAGS ]]; then
+    local -a rustflags
+    IFS=$' \t\n' read -r -a rustflags <<< "${RUSTFLAGS-}"
+    flags=${rustflags[*]}
+  fi
+  CARGO_ENCODED_RUSTFLAGS="${flags:+$flags$IFS}--remap-path-prefix=$srcdir=/usr/src/barflarf" \
+    CARGO_TARGET_DIR="$srcdir/target" cargo "$@"
+}
+
+build() {
+  cd "$startdir/.."
+  _cargo build --frozen --release --bin barflarf
+}
+
+check() {
+  cd "$startdir/.."
+  desktop-file-validate pkgbuild/barflarf.desktop
+  _cargo test --frozen --release
+}
+
+package() {
+  cd "$startdir/.."
+  install -Dm755 "$srcdir/target/release/barflarf" "$pkgdir/usr/bin/barflarf"
+  install -Dm644 pkgbuild/barflarf.desktop "$pkgdir/usr/share/applications/barflarf.desktop"
+  install -Dm644 ui/icons/barflarf.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/barflarf.svg"
+  install -Dm644 ui/fonts/OFL.txt "$pkgdir/usr/share/licenses/barflarf/JetBrainsMono-OFL.txt"
+}

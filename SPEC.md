@@ -1,0 +1,68 @@
+# Barflarf audio player
+
+## Introduction
+
+Barflarf audio player is an extremely lightweight and minimalistic audio player written in Rust. Linux is the initial target; Windows and Android are future targets. Keep decoding, waveform generation, and loudness analysis independent of platform-specific file access and storage.
+
+## Core features
+
+- It should have an minimalist modern look and feel.
+- At the top there should be buttons for playback (google material icons used).
+- Below there should be a simple waveform - modern, composed of vertical bars centred vertically.
+- There should be no progress bar, the waveform will serve its purpose.
+- Below the waveform there should be a playlist.
+- Add tracks through the platform's file picker. On desktop, also support dragging and dropping files onto the playlist.
+- Calculate waveform and loudness analysis in the background. Store results in Barflarf's local cache under the platform's per-user cache location; do not modify audio files. Reuse valid entries and recompute when an entry is missing or the source track or analysis version has changed. Clearing the cache must not remove settings or the playlist.
+- Waveform encoding version 2 represents the track as 4,096 equal-duration time buckets. Each bucket stores two unsigned bytes in order: RMS across all samples in all channels, then maximum absolute sample amplitude. Zero denotes silence or an empty bucket. Codes 1–255 represent −72 to +6 dBFS in equal steps, rounded to the nearest code and clamped at the endpoints. Encode the 8,192 bytes in chronological order using standard padded Base64 (10,924 characters), prefixed with `v2:`. Recompute older peak-only cache entries in the background.
+- Draw the RMS envelope relative to the track's highest RMS bucket. When multiple buckets are represented by one bar, average their energy before taking the square root. When there are more bars than buckets, reuse the bucket at each bar's time without interpolating.
+- Measure each track's integrated loudness (LUFS) and maximum true peak (dBTP) using ITU-R BS.1770.
+- Normalize each track toward `[playback].target_lufs` in `config.toml` (default −14 LUFS) by applying fixed gain without rewriting audio files. Use the smaller of the gain needed to reach the target and the gain allowed by a −1 dBTP true-peak ceiling. Peak-limited tracks may play below the target. Apply target changes at the next track start.
+- If valid measurements are unavailable when playback starts, play without normalization. Apply newly available measurements the next time the track starts, so gain does not jump mid-track.
+- Save the playlist as `playlist.m3u8` in Barflarf's persistent per-user application data location and load it on launch. Use UTF-8 M3U with one track reference per line, in playlist order. Do not write `#EXTINF` metadata in the MVP. M3U is used only for internal playlist persistence; Barflarf does not open, import, or export external playlists.
+- On Android, preserve picker-provided `content://` URIs and retain read access across launches when the picker allows it.
+- Store `config.toml` in Barflarf's per-user configuration location. Resolve cache, application data, and configuration locations using platform conventions rather than hard-coding Linux paths.
+- Config should be applied when changed.
+
+## Default configuration
+
+Colors are quoted `#RRGGBB` strings. The accent marks elapsed playback on the waveform. The defaults are defined in `ui/player.slint`; use them when `config.toml` is missing or cannot be parsed, or for any missing or invalid color. On launch, create a config template with no overrides and an empty playlist if their files are missing. Example overrides:
+
+```toml
+[colors]
+background = "#18181B"
+text = "#F4F4F5"
+accent = "#38BDF8"
+```
+
+## Playback and controls
+
+- Include controls in the following order: stop, play, pause, previous, next and add (use material icons from the icons folder).
+- Stopping automatically resets the progress.
+- When current track playback ends, the next track playback should start - unless the current track is the last in the playlist.
+- The waveform is seekable; it acts as a progress bar altogether.
+- A single Previous click resets the current track if it has progressed, or starts the previous track otherwise. A double-click starts the previous track directly. Pause audio while distinguishing the two so the current track is never briefly restarted on a double-click.
+- Accent marks elaped playback.
+- Playlist should be automatically saved.
+- It should be possbile to move tracks around in the playlist.
+- Adding tracks to playlist should not start playback.
+- There is only one playlist - saved as the aforementioned `playlist.m3u8`. Items can be added to it via drag and drop or clicking the plus button.
+- The plus button should open a system file picker. It should be possible to select one or more file.
+- Tracks can be removed from playlist by pressing del.
+- Playlist should be navigable with arrow keys.
+- Space starts the selected track. If that track is already playing or paused, Space toggles pause/resume without restarting it.
+- Left and Right seek to the previous and next two-second marks measured from the start of the current track (0:00, 0:02, 0:04, …). Skip the nearest mark in the requested direction if it is less than one second away; keep marks exactly one second away. At an exact mark, move to the adjacent mark in the requested direction. Clamp to the start or known end of the track. Pause audio while either seek key is held and resume on release only if playback was active.
+
+## UI implementation
+
+- Use [Slint](https://github.com/slint-ui/slint) for the UI, without a browser engine or WebView. Define layout and styling in `.slint` files and keep playback and analysis logic in Rust, independent of the UI.
+- Update the waveform as playback progress changes. Do not continuously redraw it while playback is paused or stopped.
+- Test file drops from the desktop file manager on Hyprland/Wayland and measure idle CPU and memory use with the software renderer. Treat the native file picker as a separate platform integration.
+- Prototype a Slint Android build early to verify that the UI can be reused when Android support is added.
+
+## Audio implementation
+
+- Use [Rodio](https://docs.rs/rodio/) for audio output and playback controls, including seeking when the source supports it. Barflarf owns playlist order and track navigation. Use [CPAL](https://github.com/RustAudio/cpal) directly only if Rodio cannot meet a playback requirement.
+- Use [Symphonia](https://docs.rs/symphonia/) for decoding. Enable the same codecs and containers for playback and background analysis so all supported tracks can be analyzed.
+- Use [`ebur128`](https://docs.rs/ebur128/) to measure integrated loudness and true peak. On a cache miss, start playback when requested without waiting for analysis. Use a separate background decode pass to compute both the waveform and loudness for the entire track, regardless of playback position.
+- For the Linux MVP, support and test MP3, FLAC, WAV (PCM), Ogg Vorbis, and AAC in M4A. Test seeking in variable-bitrate files.
+- Before committing to the Android playback integration, prototype opening and seeking picker-provided `content://` tracks. Output support alone does not guarantee that picker-provided sources are seekable.

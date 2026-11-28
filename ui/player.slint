@@ -1,0 +1,225 @@
+import { ListView } from "std-widgets.slint";
+import "fonts/JetBrainsMono-Regular.ttf";
+
+global Metrics {
+    out property <length> window-padding: 4px;
+    out property <length> section-gap: 8px;
+    out property <length> button-gap: 2px;
+    out property <length> button-size: 40px;
+    out property <length> icon-size: 24px;
+    out property <length> elapsed-font-size: 14px;
+    out property <length> waveform-height: 92px;
+    out property <length> waveform-inset: 8px;
+    // Width, gap, and radius are measured in physical pixels.
+    out property <int> waveform-bar-width: 3;
+    out property <int> waveform-bar-gap: 3;
+    out property <float> waveform-bar-radius: 1;
+    out property <length> playlist-row-height: 24px;
+    out property <length> playlist-text-inset: 8px;
+    out property <length> playlist-font-size: 14px;
+    out property <length> selection-width: 3px;
+    out property <length> selection-height: 14px;
+    out property <length> status-font-size: 11px;
+}
+
+component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <color> ink;
+    in property <color> accent;
+    accessible-role: button;
+    callback activated;
+    width: Metrics.button-size;
+    height: Metrics.button-size;
+    Image {
+        source: root.icon;
+        colorize: touch.has-hover || touch.pressed ? root.accent : root.ink;
+        width: Metrics.icon-size;
+        height: Metrics.icon-size;
+    }
+    touch := TouchArea { clicked => { root.activated(); } }
+}
+
+export struct PlaylistRow {
+    title: string,
+    duration: string,
+}
+
+export component PlayerWindow inherits Window {
+    title: "Barflarf";
+    icon: @image-url("icons/barflarf.svg");
+    default-font-family: "JetBrains Mono";
+    preferred-width: 580px;
+    preferred-height: 460px;
+    min-width: 288px;
+    min-height: 320px;
+    in property <color> ink: #909090;
+    in property <color> accent: #00aad4;
+    in property <color> canvas: #202020;
+    background: root.canvas;
+    in property <[PlaylistRow]> tracks;
+    in property <[float]> rms-levels;
+    pure callback waveform-columns([float], int) -> [float];
+    in property <float> progress;
+    in property <int> elapsed-seconds;
+    in property <int> selected: -1;
+    in property <int> current: -1;
+    in property <string> status;
+    callback stop();
+    callback play();
+    callback pause();
+    callback toggle();
+    callback previous();
+    callback next();
+    callback add();
+    callback seek(float);
+    callback seek-key(bool, bool);
+    callback select(int);
+    callback activate(int);
+    callback move-selection(int);
+    callback reorder(int);
+    callback remove();
+    callback analysis-ready();
+    callback picker-ready();
+
+    pure function two-digits(value: int) -> string {
+        return value < 10 ? "0\{value}" : "\{value}";
+    }
+
+    forward-focus: keys;
+    changed selected => {
+        if root.selected >= 0 {
+            let top = root.selected * Metrics.playlist-row-height;
+            let bottom = top + Metrics.playlist-row-height;
+            if top < -list.content-y {
+                list.content-y = -top;
+            } else if bottom > -list.content-y + list.visible-height {
+                list.content-y = list.visible-height - bottom;
+            }
+        }
+    }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == " " { root.toggle(); return accept; }
+            if event.text == Key.LeftArrow { root.seek-key(false, true); return accept; }
+            if event.text == Key.RightArrow { root.seek-key(true, true); return accept; }
+            if event.text == Key.Delete { root.remove(); return accept; }
+            if event.text == Key.Return && root.selected >= 0 { root.activate(root.selected); return accept; }
+            if event.text == Key.UpArrow {
+                if event.modifiers.control { root.reorder(-1); } else { root.move-selection(-1); }
+                return accept;
+            }
+            if event.text == Key.DownArrow {
+                if event.modifiers.control { root.reorder(1); } else { root.move-selection(1); }
+                return accept;
+            }
+            return reject;
+        }
+        key-released(event) => {
+            if event.text == Key.LeftArrow { root.seek-key(false, false); return accept; }
+            if event.text == Key.RightArrow { root.seek-key(true, false); return accept; }
+            return reject;
+        }
+        VerticalLayout {
+            padding: Metrics.window-padding;
+            spacing: Metrics.section-gap;
+            HorizontalLayout {
+                alignment: center;
+                spacing: Metrics.button-gap;
+                IconButton { icon: @image-url("icons/stop.svg"); ink: root.ink; accent: root.accent; accessible-label: "Stop"; activated => { root.stop(); } }
+                IconButton { icon: @image-url("icons/play.svg"); ink: root.ink; accent: root.accent; accessible-label: "Play"; activated => { root.play(); } }
+                IconButton { icon: @image-url("icons/pause.svg"); ink: root.ink; accent: root.accent; accessible-label: "Pause"; activated => { root.pause(); } }
+                IconButton { icon: @image-url("icons/prev.svg"); ink: root.ink; accent: root.accent; accessible-label: "Previous"; activated => { root.previous(); } }
+                IconButton { icon: @image-url("icons/next.svg"); ink: root.ink; accent: root.accent; accessible-label: "Next"; activated => { root.next(); } }
+                IconButton { icon: @image-url("icons/add.svg"); ink: root.ink; accent: root.accent; accessible-label: "Add tracks"; activated => { root.add(); } }
+            }
+            Text {
+                text: {
+                    let minutes = floor(root.elapsed-seconds / 60);
+                    let seconds = Math.mod(root.elapsed-seconds, 60);
+                    if minutes >= 60 {
+                        return "\{floor(minutes / 60)}:\{root.two-digits(Math.mod(minutes, 60))}:\{root.two-digits(seconds)}";
+                    }
+                    return "\{root.two-digits(minutes)}:\{root.two-digits(seconds)}";
+                }
+                horizontal-alignment: center;
+                color: root.ink;
+                font-size: Metrics.elapsed-font-size;
+            }
+            wave := Rectangle {
+                height: Metrics.waveform-height;
+                property <length> pixel: 1phx;
+                property <length> bar-width: Metrics.waveform-bar-width * self.pixel;
+                property <length> bar-gap: Metrics.waveform-bar-gap * self.pixel;
+                property <length> pitch: self.bar-width + self.bar-gap;
+                property <length> plot-area-width: max(0px, self.width - 2 * Metrics.waveform-inset);
+                property <int> count: root.rms-levels.length == 0 ? 0 : floor((self.plot-area-width + self.bar-gap) / self.pitch);
+                property <length> plot-width: max(0px, self.count * self.pitch - self.bar-gap);
+                property <length> plot-start: round((self.width - self.plot-width) / (2 * self.pixel)) * self.pixel;
+                for level[i] in root.waveform-columns(root.rms-levels, wave.count): Rectangle {
+                    x: wave.plot-start + i * wave.pitch;
+                    y: (wave.height - self.height) / 2;
+                    width: wave.bar-width;
+                    height: max(2 * wave.pixel, level * wave.height);
+                    border-radius: min(Metrics.waveform-bar-radius * wave.pixel, min(self.width, self.height) / 2);
+                    background: i * wave.pitch + self.width / 2 <= root.progress * wave.plot-width ? root.accent : root.ink;
+                }
+                TouchArea {
+                    clicked => {
+                        if wave.plot-area-width > 0px {
+                            let start = wave.count > 0 ? wave.plot-start : Metrics.waveform-inset;
+                            let span = wave.count > 0 ? wave.plot-width : wave.plot-area-width;
+                            root.seek(clamp((self.mouse-x - start) / span, 0, 1));
+                        }
+                    }
+                }
+            }
+            list := ListView {
+                vertical-stretch: 1;
+                vertical-scrollbar-policy: always-off;
+                horizontal-scrollbar-policy: always-off;
+                for track[i] in root.tracks: Rectangle {
+                    property <color> row-ink: i == root.current ? root.accent : root.ink;
+                    height: Metrics.playlist-row-height;
+                    Rectangle {
+                        visible: i == root.selected;
+                        x: 0;
+                        width: Metrics.selection-width;
+                        height: Metrics.selection-height;
+                        background: root.accent;
+                    }
+                    HorizontalLayout {
+                        padding-left: Metrics.playlist-text-inset;
+                        padding-right: Metrics.playlist-text-inset;
+                        spacing: Metrics.playlist-text-inset;
+                        Text {
+                            text: track.title;
+                            min-width: 0px;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                            vertical-alignment: center;
+                            color: row-ink;
+                            font-size: Metrics.playlist-font-size;
+                        }
+                        Text {
+                            text: track.duration;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                            color: row-ink;
+                            font-size: Metrics.playlist-font-size;
+                        }
+                    }
+                    TouchArea {
+                        clicked => { keys.focus(); root.select(i); }
+                        double-clicked => { root.activate(i); }
+                    }
+                }
+            }
+            if root.status != "": Text {
+                text: root.status;
+                color: root.ink;
+                font-size: Metrics.status-font-size;
+                overflow: elide;
+            }
+        }
+    }
+}

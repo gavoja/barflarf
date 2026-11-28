@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Barflarf
+Comment=Play local audio files
+Exec=/usr/bin/barflarf
+Icon=barflarf
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+StartupWMClass=barflarf
