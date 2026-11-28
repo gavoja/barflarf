@@ -5,6 +5,7 @@ use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
     fs::{self, File},
+    ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
     sync::mpsc,
@@ -36,7 +37,8 @@ struct Player {
     config: Config,
     tracks: Vec<PathBuf>,
     track_durations: HashMap<PathBuf, Duration>,
-    selected: Option<usize>,
+    cursor: Option<usize>,
+    selection_anchor: Option<usize>,
     current: Option<usize>,
     audio: audio::Audio,
     playing: bool,
@@ -83,8 +85,14 @@ impl Player {
             .collect();
         let ui = self.ui();
         ui.set_tracks(ModelRc::new(VecModel::from(rows)));
-        ui.set_selected(self.selected.map_or(-1, |i| i as i32));
+        self.publish_selection();
         ui.set_current(self.current.map_or(-1, |i| i as i32));
+    }
+
+    fn publish_selection(&self) {
+        let ui = self.ui();
+        ui.set_selection_anchor(self.selection_anchor.map_or(-1, |i| i as i32));
+        ui.set_selected(self.selected_track().map_or(-1, |i| i as i32));
     }
 
     fn set_track_duration(&mut self, path: &Path, duration: Duration) {
@@ -132,7 +140,10 @@ impl Player {
         if self.pending_start.is_none() {
             self.status("");
         }
-        self.selected = self.selected.or(Some(start));
+        if self.cursor.is_none() {
+            self.cursor = Some(start);
+            self.selection_anchor = self.cursor;
+        }
         self.publish_tracks();
         self.save();
         for i in start..self.tracks.len() {
@@ -142,53 +153,109 @@ impl Player {
 
     fn select(&mut self, idx: usize) {
         if idx < self.tracks.len() {
-            self.selected = Some(idx);
-            self.ui().set_selected(idx as i32);
+            self.cursor = Some(idx);
+            self.selection_anchor = self.cursor;
+            self.publish_selection();
         }
     }
 
+    fn move_selection(&mut self, delta: i32, extend: bool) {
+        let Some(from) = self.cursor else { return };
+        let to = neighbor(from, delta, self.tracks.len());
+        if !extend {
+            self.select(to.unwrap_or(from));
+        } else if let Some(to) = to {
+            self.selection_anchor = self.selection_anchor.or(Some(from));
+            self.cursor = Some(to);
+            self.publish_selection();
+        }
+    }
+
+    fn set_selection_active(&mut self, active: bool) {
+        self.selection_anchor = if active {
+            self.selection_anchor.or(self.cursor)
+        } else {
+            None
+        };
+        self.publish_selection();
+    }
+
+    fn selected_track(&self) -> Option<usize> {
+        self.selection_anchor.and(self.cursor)
+    }
+
+    fn selection_range(&self) -> Option<Range<usize>> {
+        let selected = self.cursor?;
+        let anchor = self.selection_anchor?;
+        Some(selected.min(anchor)..selected.max(anchor) + 1)
+    }
+
     fn reorder(&mut self, delta: i32) {
-        let Some(from) = self.selected else { return };
-        let Some(to) = neighbor(from, delta, self.tracks.len()) else {
+        let Some(range) = self.selection_range() else {
             return;
         };
-        self.tracks.swap(from, to);
-        let swapped = |i| {
-            if i == from {
-                to
-            } else if i == to {
-                from
+        let edge = if delta < 0 {
+            range.start
+        } else {
+            range.end - 1
+        };
+        let Some(adjacent) = neighbor(edge, delta, self.tracks.len()) else {
+            return;
+        };
+        if delta < 0 {
+            self.tracks[adjacent..range.end].rotate_left(1);
+        } else {
+            self.tracks[range.start..=adjacent].rotate_right(1);
+        }
+        let moved = |i| {
+            if i == adjacent {
+                if delta < 0 {
+                    range.end - 1
+                } else {
+                    range.start
+                }
+            } else if range.contains(&i) {
+                i.checked_add_signed(delta as isize).unwrap()
             } else {
                 i
             }
         };
-        self.current = self.current.map(swapped);
-        self.pending_start = self.pending_start.map(|(i, stamp)| (swapped(i), stamp));
-        self.selected = Some(to);
+        self.current = self.current.map(moved);
+        self.pending_start = self.pending_start.map(|(i, stamp)| (moved(i), stamp));
+        self.cursor = self.cursor.map(moved);
+        self.selection_anchor = self.selection_anchor.map(moved);
         self.publish_tracks();
         self.save();
     }
 
     fn remove(&mut self) {
-        let Some(idx) = self.selected else { return };
-        let path = self.tracks.remove(idx);
-        if !self.tracks.contains(&path) {
-            self.track_durations.remove(&path);
-        }
+        let Some(range) = self.selection_range() else {
+            return;
+        };
+        self.tracks.drain(range.clone());
+        let remaining: HashSet<_> = self.tracks.iter().collect();
+        self.track_durations
+            .retain(|path, _| remaining.contains(path));
+        let shifted = |i| if i >= range.end { i - range.len() } else { i };
         if let Some((i, stamp)) = self.pending_start {
-            if i == idx {
+            if range.contains(&i) {
                 self.cancel_pending_start();
-            } else if i > idx {
-                self.pending_start = Some((i - 1, stamp));
+            } else {
+                self.pending_start = Some((shifted(i), stamp));
             }
         }
-        if self.current == Some(idx) {
+        if self.current.is_some_and(|i| range.contains(&i)) {
             self.stop();
             self.clear_current();
-        } else if let Some(i) = self.current.filter(|&i| i > idx) {
-            self.current = Some(i - 1);
+        } else {
+            self.current = self.current.map(shifted);
         }
-        self.selected = self.tracks.len().checked_sub(1).map(|last| idx.min(last));
+        self.cursor = self
+            .tracks
+            .len()
+            .checked_sub(1)
+            .map(|last| range.start.min(last));
+        self.selection_anchor = self.cursor;
         self.publish_tracks();
         self.save();
     }
@@ -273,7 +340,9 @@ impl Player {
         }
         self.stop();
         self.clear_current();
-        self.select(index);
+        if self.selection_anchor == self.cursor {
+            self.select(index);
+        }
         self.pending_start = Some((index, stamp));
         self.status("Analyzing loudness before playback…");
         self.enqueue(path, stamp);
@@ -295,7 +364,9 @@ impl Player {
             .context("Cannot open audio output")?;
         self.playing = true;
         self.current = Some(index);
-        self.select(index);
+        if self.selection_anchor == self.cursor {
+            self.select(index);
+        }
         self.ui().set_current(index as i32);
         self.duration = Some(data.duration);
         self.set_track_duration(&path, data.duration);
@@ -505,10 +576,11 @@ fn start(state: &Controller, index: usize) {
 
 fn play(state: &Controller) {
     let player = state.borrow();
-    if player.audio.sink.is_some() && player.selected == player.current {
+    let target = player.selected_track().or(player.current);
+    if player.audio.sink.is_some() && target == player.current {
         drop(player);
         set_playing(state, true);
-    } else if let Some(index) = player.selected.or(player.current) {
+    } else if let Some(index) = target {
         drop(player);
         start(state, index);
     }
@@ -584,7 +656,7 @@ fn previous(state: &Controller) {
 fn previous_index(player: &Player) -> Option<usize> {
     player
         .transport_index()
-        .or(player.selected)
+        .or(player.selected_track())
         .and_then(|i| neighbor(i, -1, player.tracks.len()))
 }
 
@@ -637,10 +709,11 @@ fn bind(ui: &PlayerWindow, state: &Controller, picked: mpsc::Sender<Vec<PathBuf>
     callback!(on_toggle, |s| {
         let should_pause = {
             let player = s.borrow();
-            (player.selected == player.current && player.playing)
+            let target = player.selected_track().or(player.transport_index());
+            (target == player.current && player.playing)
                 || player
                     .pending_start
-                    .is_some_and(|(index, _)| player.selected == Some(index))
+                    .is_some_and(|(index, _)| target == Some(index))
         };
         if should_pause {
             set_playing(&s, false);
@@ -652,7 +725,7 @@ fn bind(ui: &PlayerWindow, state: &Controller, picked: mpsc::Sender<Vec<PathBuf>
         let next = {
             let p = s.borrow();
             p.transport_index()
-                .or(p.selected)
+                .or(p.selected_track())
                 .and_then(|i| neighbor(i, 1, p.tracks.len()))
         };
         if let Some(i) = next {
@@ -670,12 +743,12 @@ fn bind(ui: &PlayerWindow, state: &Controller, picked: mpsc::Sender<Vec<PathBuf>
             start(&s, idx as usize);
         }
     });
-    callback!(on_move_selection, |s, delta| {
-        let mut p = s.borrow_mut();
-        if let Some(i) = p.selected.and_then(|i| neighbor(i, delta, p.tracks.len())) {
-            p.select(i);
-        }
-    });
+    callback!(on_move_selection, |s, delta, extend| s
+        .borrow_mut()
+        .move_selection(delta, extend));
+    callback!(on_set_selection_active, |s, active| s
+        .borrow_mut()
+        .set_selection_active(active));
     callback!(on_reorder, |s, delta| s.borrow_mut().reorder(delta));
     callback!(on_remove, |s| s.borrow_mut().remove());
     callback!(on_add, |s| {
@@ -768,7 +841,8 @@ pub fn run() -> Result<()> {
         ui: ui.as_weak(),
         storage,
         config: Config::default(),
-        selected: (!tracks.is_empty()).then_some(0),
+        cursor: (!tracks.is_empty()).then_some(0),
+        selection_anchor: (!tracks.is_empty()).then_some(0),
         tracks,
         track_durations: HashMap::new(),
         current: None,

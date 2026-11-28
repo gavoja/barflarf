@@ -19,11 +19,13 @@ Click the waveform to seek. **Previous** restarts the current track if it has pr
 | Key | Action |
 | --- | --- |
 | Space | Start the selected track, or pause/resume it if it’s the current track |
-| ↑ / ↓ | Select a track |
+| ↑ / ↓ | Move one row and keep only that row selected |
+| Shift+↑ / Shift+↓ | Extend or shrink the selection by one row |
+| Escape | Keep only the active row selected |
 | ← / → | Seek to a 2-second mark, skipping any mark less than 1 second away; hold to seek silently |
 | Enter | Play the selected track |
-| Ctrl+↑ / Ctrl+↓ | Move the selected track |
-| Delete | Remove the selected track |
+| Ctrl+↑ / Ctrl+↓ | Move the selected tracks together by one row |
+| Delete | Remove the selected tracks |
 
 ## Install on Arch Linux or Omarchy
 

@@ -43,13 +43,13 @@ accent = "#38BDF8"
 - A single Previous click resets the current track if it has progressed, or starts the previous track otherwise. A double-click starts the previous track directly. Pause audio while distinguishing the two so the current track is never briefly restarted on a double-click.
 - Accent marks elaped playback.
 - Playlist should be automatically saved.
-- It should be possbile to move tracks around in the playlist.
+- Ctrl+Up and Ctrl+Down move the selection by one row as a block, preserving its order. A selection at the edge in the direction of travel stays put.
 - Adding tracks to playlist should not start playback.
 - There is only one playlist - saved as the aforementioned `playlist.m3u8`. Items can be added to it via drag and drop or clicking the plus button.
 - The plus button should open a system file picker. It should be possible to select one or more file.
-- Tracks can be removed from playlist by pressing del.
-- Playlist should be navigable with arrow keys.
-- Space starts the selected track. If that track is already playing or paused, Space toggles pause/resume without restarting it. If that track is waiting for analysis, Space cancels the pending start.
+- Delete removes all selected rows.
+- Shift+Up and Shift+Down move the active end of the selection by one row, selecting the inclusive range from the starting row. Reversing direction shrinks the range. Plain Up and Down move one row from the active end and leave only the resulting row selected. Clicking a row selects only that row. Escape collapses the selection to its active row without moving it. One continuous accent-colored bar spans the selected rows on the left and is clipped to the playlist viewport.
+- Space starts the track at the active end of the selection. If that track is already playing or paused, Space toggles pause/resume without restarting it. If that track is waiting for analysis, Space cancels the pending start.
 - Left and Right seek to the previous and next two-second marks measured from the start of the current track (0:00, 0:02, 0:04, …). Skip the nearest mark in the requested direction if it is less than one second away; keep marks exactly one second away. At an exact mark, move to the adjacent mark in the requested direction. Clamp to the start or known end of the track. Pause audio while either seek key is held and resume on release only if playback was active.
 
 ## UI implementation
