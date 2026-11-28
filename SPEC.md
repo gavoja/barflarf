@@ -17,7 +17,7 @@ Barflarf audio player is an extremely lightweight and minimalistic audio player 
 - Draw the RMS envelope relative to the track's highest RMS bucket. When multiple buckets are represented by one bar, average their energy before taking the square root. When there are more bars than buckets, reuse the bucket at each bar's time without interpolating.
 - Measure each track's integrated loudness (LUFS) and maximum true peak (dBTP) using ITU-R BS.1770.
 - Normalize each track toward `[playback].target_lufs` in `config.toml` (default −14 LUFS) by applying fixed gain without rewriting audio files. Use the smaller of the gain needed to reach the target and the gain allowed by a −1 dBTP true-peak ceiling. Peak-limited tracks may play below the target. Apply target changes at the next track start.
-- If valid measurements are unavailable when playback starts, play without normalization. Apply newly available measurements the next time the track starts, so gain does not jump mid-track.
+- Start playback only with valid loudness and true-peak measurements. If analysis is pending, show a status message and start automatically when it completes. Stop, Pause, or removing the requested track cancels the pending start; another playback request replaces it. If analysis fails or cannot produce valid measurements, show an error and do not play the track. Never change gain mid-track.
 - Save the playlist as `playlist.m3u8` in Barflarf's persistent per-user application data location and load it on launch. Use UTF-8 M3U with one track reference per line, in playlist order. Do not write `#EXTINF` metadata in the MVP. M3U is used only for internal playlist persistence; Barflarf does not open, import, or export external playlists.
 - On Android, preserve picker-provided `content://` URIs and retain read access across launches when the picker allows it.
 - Store `config.toml` in Barflarf's per-user configuration location. Resolve cache, application data, and configuration locations using platform conventions rather than hard-coding Linux paths.
@@ -49,7 +49,7 @@ accent = "#38BDF8"
 - The plus button should open a system file picker. It should be possible to select one or more file.
 - Tracks can be removed from playlist by pressing del.
 - Playlist should be navigable with arrow keys.
-- Space starts the selected track. If that track is already playing or paused, Space toggles pause/resume without restarting it.
+- Space starts the selected track. If that track is already playing or paused, Space toggles pause/resume without restarting it. If that track is waiting for analysis, Space cancels the pending start.
 - Left and Right seek to the previous and next two-second marks measured from the start of the current track (0:00, 0:02, 0:04, …). Skip the nearest mark in the requested direction if it is less than one second away; keep marks exactly one second away. At an exact mark, move to the adjacent mark in the requested direction. Clamp to the start or known end of the track. Pause audio while either seek key is held and resume on release only if playback was active.
 
 ## UI implementation
@@ -63,6 +63,6 @@ accent = "#38BDF8"
 
 - Use [Rodio](https://docs.rs/rodio/) for audio output and playback controls, including seeking when the source supports it. Barflarf owns playlist order and track navigation. Use [CPAL](https://github.com/RustAudio/cpal) directly only if Rodio cannot meet a playback requirement.
 - Use [Symphonia](https://docs.rs/symphonia/) for decoding. Enable the same codecs and containers for playback and background analysis so all supported tracks can be analyzed.
-- Use [`ebur128`](https://docs.rs/ebur128/) to measure integrated loudness and true peak. On a cache miss, start playback when requested without waiting for analysis. Use a separate background decode pass to compute both the waveform and loudness for the entire track, regardless of playback position.
+- Use [`ebur128`](https://docs.rs/ebur128/) to measure integrated loudness and true peak. On a cache miss, wait for the background analysis result before starting playback, without blocking the UI. Use a separate background decode pass to compute both the waveform and loudness for the entire track.
 - For the Linux MVP, support and test MP3, FLAC, WAV (PCM), Ogg Vorbis, and AAC in M4A. Test seeking in variable-bitrate files.
 - Before committing to the Android playback integration, prototype opening and seeking picker-provided `content://` tracks. Output support alone does not guarantee that picker-provided sources are seekable.

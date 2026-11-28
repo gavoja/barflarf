@@ -63,7 +63,7 @@ target_lufs = -18
 ```
 
 - **Colors** take effect immediately. Missing or invalid values fall back to [`ui/player.slint`](ui/player.slint), where `Metrics` also defines waveform bar width, gap, radius, and inset.
-- **Loudness** defaults to **−14 LUFS** and keeps a **−1 dBTP** true-peak ceiling. Target changes apply the next time a track starts without requiring reanalysis or changing gain mid-track. If analysis isn’t ready at track start, playback uses unity gain.
+- **Loudness** defaults to **−14 LUFS** and keeps a **−1 dBTP** true-peak ceiling. Target changes apply the next time a track starts without requiring reanalysis or changing gain mid-track. Uncached tracks wait for loudness analysis before starting, including on first play. If the track can’t be measured, Barflarf shows an error instead of playing it unnormalized.
 
 ## Verification
 

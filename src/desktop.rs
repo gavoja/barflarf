@@ -12,7 +12,6 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use rodio::Source;
 use slint::{
     Color, ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel, Weak,
     winit_030::{
@@ -39,7 +38,6 @@ struct Player {
     track_durations: HashMap<PathBuf, Duration>,
     selected: Option<usize>,
     current: Option<usize>,
-    current_stamp: Option<Stamp>,
     audio: audio::Audio,
     playing: bool,
     seek_keys: [bool; 2],
@@ -49,6 +47,7 @@ struct Player {
     progress_timer: Timer,
     job_tx: mpsc::Sender<Job>,
     pending: HashSet<Job>,
+    pending_start: Option<(usize, Stamp)>,
     picker_open: bool,
 }
 
@@ -130,7 +129,9 @@ impl Player {
         if start == self.tracks.len() {
             return;
         }
-        self.status("");
+        if self.pending_start.is_none() {
+            self.status("");
+        }
         self.selected = self.selected.or(Some(start));
         self.publish_tracks();
         self.save();
@@ -152,7 +153,7 @@ impl Player {
             return;
         };
         self.tracks.swap(from, to);
-        self.current = self.current.map(|i| {
+        let swapped = |i| {
             if i == from {
                 to
             } else if i == to {
@@ -160,7 +161,9 @@ impl Player {
             } else {
                 i
             }
-        });
+        };
+        self.current = self.current.map(swapped);
+        self.pending_start = self.pending_start.map(|(i, stamp)| (swapped(i), stamp));
         self.selected = Some(to);
         self.publish_tracks();
         self.save();
@@ -172,13 +175,16 @@ impl Player {
         if !self.tracks.contains(&path) {
             self.track_durations.remove(&path);
         }
+        if let Some((i, stamp)) = self.pending_start {
+            if i == idx {
+                self.cancel_pending_start();
+            } else if i > idx {
+                self.pending_start = Some((i - 1, stamp));
+            }
+        }
         if self.current == Some(idx) {
             self.stop();
-            self.current = None;
-            self.current_stamp = None;
-            self.duration = None;
-            self.waveform(None);
-            self.progress(Duration::ZERO);
+            self.clear_current();
         } else if let Some(i) = self.current.filter(|&i| i > idx) {
             self.current = Some(i - 1);
         }
@@ -230,7 +236,18 @@ impl Player {
         self.seek_keys.contains(&true)
     }
 
+    fn cancel_pending_start(&mut self) {
+        if self.pending_start.take().is_some() {
+            self.status("");
+        }
+    }
+
+    fn transport_index(&self) -> Option<usize> {
+        self.pending_start.map(|(index, _)| index).or(self.current)
+    }
+
     fn stop(&mut self) {
+        self.cancel_pending_start();
         self.playing = false;
         self.audio.stop();
         self.previous_timer.stop();
@@ -238,38 +255,52 @@ impl Player {
         self.progress(Duration::ZERO);
     }
 
-    fn load(&mut self, index: usize) -> Result<()> {
+    fn clear_current(&mut self) {
+        self.current = None;
+        self.duration = None;
+        self.ui().set_current(-1);
+        self.waveform(None);
+        self.progress(Duration::ZERO);
+    }
+
+    fn request_start(&mut self, index: usize) -> Result<()> {
+        self.cancel_pending_start();
         let path = self.tracks[index].clone();
+        let stamp =
+            Stamp::read(&path).with_context(|| format!("Cannot open {}", path.display()))?;
+        if let Some(data) = storage::load_analysis(&self.storage.cache, &path, stamp) {
+            return self.load(index, stamp, &data);
+        }
+        self.stop();
+        self.clear_current();
+        self.select(index);
+        self.pending_start = Some((index, stamp));
+        self.status("Analyzing loudness before playback…");
+        self.enqueue(path, stamp);
+        Ok(())
+    }
+
+    fn load(&mut self, index: usize, stamp: Stamp, data: &Analysis) -> Result<()> {
+        let path = self.tracks[index].clone();
+        let gain = playback_gain(data, self.config.target_lufs)?;
         let file = File::open(&path).with_context(|| format!("Cannot open {}", path.display()))?;
-        let stamp = Stamp::from(file.metadata()?);
-        let cached = storage::load_analysis(&self.storage.cache, &path, stamp);
+        ensure!(
+            Stamp::from(file.metadata()?) == stamp,
+            "Track changed before playback; try again"
+        );
         let source = audio::decode(file, &path)
             .with_context(|| format!("Cannot decode {}", path.display()))?;
-        let duration = cached
-            .as_ref()
-            .map(|m| m.duration)
-            .or(source.total_duration())
-            .filter(|d| !d.is_zero());
-        let gain = cached.as_ref().map_or(1.0, |m| {
-            analysis::normalization_gain(m.lufs, m.dbtp, self.config.target_lufs)
-        });
         self.audio
             .start(source, gain, self.seeking())
             .context("Cannot open audio output")?;
         self.playing = true;
         self.current = Some(index);
-        self.current_stamp = Some(stamp);
         self.select(index);
         self.ui().set_current(index as i32);
-        self.duration = duration;
-        if let Some(duration) = duration {
-            self.set_track_duration(&path, duration);
-        }
-        self.waveform(cached.as_ref());
+        self.duration = Some(data.duration);
+        self.set_track_duration(&path, data.duration);
+        self.waveform(Some(data));
         self.progress(Duration::ZERO);
-        if cached.is_none() {
-            self.enqueue(path, stamp);
-        }
         Ok(())
     }
 
@@ -391,6 +422,39 @@ fn duration_labels_show_hours_only_when_needed() {
     }
 }
 
+fn playback_gain(data: &Analysis, target_lufs: f64) -> Result<f32> {
+    ensure!(
+        data.lufs.is_some_and(f64::is_finite) && data.dbtp.is_some_and(f64::is_finite),
+        "Cannot normalize track: no valid loudness and true-peak measurements"
+    );
+    Ok(analysis::normalization_gain(
+        data.lufs,
+        data.dbtp,
+        target_lufs,
+    ))
+}
+
+#[test]
+fn playback_requires_both_loudness_measurements() -> Result<()> {
+    let mut data = Analysis {
+        waveform: [[0; 2]; analysis::BUCKETS],
+        duration: Duration::from_secs(1),
+        lufs: Some(-20.0),
+        dbtp: Some(-3.0),
+    };
+    // The true-peak ceiling limits the desired +6 dB gain to +2 dB.
+    let gain = playback_gain(&data, -14.0)?;
+    assert!((20.0 * gain.log10() - 2.0).abs() < 0.0001);
+    data.lufs = None;
+    assert!(playback_gain(&data, -14.0).is_err());
+    data.lufs = Some(-20.0);
+    data.dbtp = None;
+    assert!(playback_gain(&data, -14.0).is_err());
+    data.dbtp = Some(f64::INFINITY);
+    assert!(playback_gain(&data, -14.0).is_err());
+    Ok(())
+}
+
 fn neighbor(index: usize, delta: i32, len: usize) -> Option<usize> {
     index
         .checked_add_signed(delta as isize)
@@ -416,7 +480,7 @@ fn watch_progress(state: &Controller) {
                 .current
                 .and_then(|i| neighbor(i, 1, player.tracks.len()));
             if let Some(next) = next {
-                if let Err(err) = player.load(next) {
+                if let Err(err) = player.request_start(next) {
                     player.stop();
                     player.status(format!("{err:#}"));
                 }
@@ -432,7 +496,7 @@ fn start(state: &Controller, index: usize) {
         let mut player = state.borrow_mut();
         player.previous_timer.stop();
         player.status("");
-        if let Err(err) = player.load(index) {
+        if let Err(err) = player.request_start(index) {
             player.status(format!("{err:#}"));
         }
     }
@@ -451,7 +515,13 @@ fn play(state: &Controller) {
 }
 
 fn set_playing(state: &Controller, playing: bool) {
-    state.borrow_mut().playing = playing;
+    {
+        let mut player = state.borrow_mut();
+        if !playing {
+            player.cancel_pending_start();
+        }
+        player.playing = playing;
+    }
     sync_playback(state);
 }
 
@@ -475,6 +545,14 @@ fn sync_playback(state: &Controller) {
 
 fn previous(state: &Controller) {
     let player = state.borrow();
+    if player.pending_start.is_some() {
+        let index = previous_index(&player);
+        drop(player);
+        if let Some(index) = index {
+            start(state, index);
+        }
+        return;
+    }
     if player.previous_timer.running() {
         drop(player);
         finish_previous(state, true);
@@ -505,7 +583,7 @@ fn previous(state: &Controller) {
 
 fn previous_index(player: &Player) -> Option<usize> {
     player
-        .current
+        .transport_index()
         .or(player.selected)
         .and_then(|i| neighbor(i, -1, player.tracks.len()))
 }
@@ -559,7 +637,10 @@ fn bind(ui: &PlayerWindow, state: &Controller, picked: mpsc::Sender<Vec<PathBuf>
     callback!(on_toggle, |s| {
         let should_pause = {
             let player = s.borrow();
-            player.selected == player.current && player.playing
+            (player.selected == player.current && player.playing)
+                || player
+                    .pending_start
+                    .is_some_and(|(index, _)| player.selected == Some(index))
         };
         if should_pause {
             set_playing(&s, false);
@@ -570,7 +651,7 @@ fn bind(ui: &PlayerWindow, state: &Controller, picked: mpsc::Sender<Vec<PathBuf>
     callback!(on_next, |s| {
         let next = {
             let p = s.borrow();
-            p.current
+            p.transport_index()
                 .or(p.selected)
                 .and_then(|i| neighbor(i, 1, p.tracks.len()))
         };
@@ -691,7 +772,6 @@ pub fn run() -> Result<()> {
         tracks,
         track_durations: HashMap::new(),
         current: None,
-        current_stamp: None,
         audio: audio::Audio::default(),
         playing: false,
         seek_keys: [false; 2],
@@ -701,6 +781,7 @@ pub fn run() -> Result<()> {
         progress_timer: Timer::default(),
         job_tx,
         pending: HashSet::new(),
+        pending_start: None,
         picker_open: false,
     }));
     let (picked, picker_rx) = mpsc::channel();
@@ -709,27 +790,29 @@ pub fn run() -> Result<()> {
         let state = Rc::clone(&state);
         move || {
             let mut p = state.borrow_mut();
+            let mut started = false;
             for (job, result) in result_rx.try_iter() {
                 p.pending.remove(&job);
                 if let Ok(analysis) = &result {
                     p.set_track_duration(&job.0, analysis.duration);
                 }
-                if p.current.is_some_and(|i| p.tracks[i] == job.0) && p.current_stamp == Some(job.1)
+                if let Some((index, stamp)) = p.pending_start
+                    && p.tracks[index] == job.0
+                    && stamp == job.1
                 {
-                    match result {
-                        Ok(analysis) => {
-                            p.duration = Some(analysis.duration);
-                            p.waveform(Some(&analysis));
-                            p.progress(
-                                p.audio
-                                    .sink
-                                    .as_ref()
-                                    .map_or(Duration::ZERO, |s| s.get_pos()),
-                            );
-                        }
-                        Err(err) => p.status(format!("Analysis unavailable: {err:#}")),
+                    p.cancel_pending_start();
+                    match result
+                        .context("Cannot analyze track for normalization")
+                        .and_then(|data| p.load(index, stamp, &data))
+                    {
+                        Ok(()) => started = true,
+                        Err(err) => p.status(format!("{err:#}")),
                     }
                 }
+            }
+            drop(p);
+            if started {
+                sync_playback(&state);
             }
         }
     });
