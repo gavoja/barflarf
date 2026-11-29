@@ -1,7 +1,8 @@
 use std::io::Cursor;
 
 use barflarf::analysis::{
-    BUCKETS, analyze, decode_waveform, decode_waveform_level, encode_waveform, normalization_gain,
+    AnalysisProgress, BUCKETS, analyze_with_progress, decode_waveform, decode_waveform_level,
+    encode_waveform, normalization_gain,
 };
 use symphonia::core::io::MediaSource;
 
@@ -56,11 +57,29 @@ fn waveform_stores_rms_and_peak_per_time_bucket() -> anyhow::Result<()> {
             wav.extend(sample.to_le_bytes());
         }
     }
-    let data = analyze(
+    let mut updates = Vec::new();
+    let data = analyze_with_progress(
+        Box::new(Memory(Cursor::new(wav.clone()))),
+        Some("wav"),
+        &mut Cursor::new(Vec::new()),
+        |progress| {
+            updates.push(progress);
+            Ok(())
+        },
+    )?;
+    assert!(matches!(
+        updates.first(),
+        Some(AnalysisProgress::Decoding(_))
+    ));
+    assert_eq!(updates.last(), Some(&AnalysisProgress::Waveform));
+    let error = analyze_with_progress(
         Box::new(Memory(Cursor::new(wav))),
         Some("wav"),
         &mut Cursor::new(Vec::new()),
-    )?;
+        |_| anyhow::bail!("analysis canceled"),
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), "analysis canceled");
     assert_eq!(data.waveform[0], [0, 0]);
     assert!(data.waveform[4..].iter().all(|&bucket| bucket == [0, 0]));
     for (&bucket, expected) in data.waveform[1..4].iter().zip([

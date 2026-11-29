@@ -2,7 +2,7 @@
 
 ## Introduction
 
-Barflarf audio player is an extremely lightweight and minimalistic audio player written in Rust. Linux is the initial target; Windows and Android are future targets. Keep decoding, waveform generation, and loudness analysis independent of platform-specific file access and storage.
+Barflarf audio player is an extremely lightweight and minimalistic audio player written in Rust. Linux is the desktop target; Android supports local file picking and playback. Windows is a future target. Keep decoding, waveform generation, and loudness analysis independent of platform-specific file access and storage.
 
 ## Core features
 
@@ -19,7 +19,7 @@ Barflarf audio player is an extremely lightweight and minimalistic audio player 
 - Normalize each track toward `[playback].target_lufs` in `config.toml` (default −14 LUFS) by applying fixed gain without rewriting audio files. Use the smaller of the gain needed to reach the target and the gain allowed by a −1 dBTP true-peak ceiling. Peak-limited tracks may play below the target. Apply target changes at the next track start.
 - Start playback only with valid loudness and true-peak measurements. If analysis is pending, show a status message and start automatically when it completes. Stop, Pause, or removing the requested track cancels the pending start; another playback request replaces it. If analysis fails or cannot produce valid measurements, show an error and do not play the track. Never change gain mid-track.
 - Save the playlist as `playlist.m3u8` in Barflarf's persistent per-user application data location and load it on launch. Use UTF-8 M3U with one track reference per line, in playlist order. Do not write `#EXTINF` metadata in the MVP. M3U is used only for internal playlist persistence; Barflarf does not open, import, or export external playlists.
-- On Android, preserve picker-provided `content://` URIs and retain read access across launches when the picker allows it.
+- On Android, use the system document picker. Preserve picker-provided `content://` URIs and retain read access across launches when the picker allows it; otherwise keep the track for the current session only. Reject providers that do not supply a seekable descriptor. Store files and the analysis cache in app-private directories.
 - Store `config.toml` in Barflarf's per-user configuration location. Resolve cache, application data, and configuration locations using platform conventions rather than hard-coding Linux paths.
 - Config should be applied when changed.
 
@@ -48,7 +48,7 @@ accent = "#38BDF8"
 - Adding tracks to playlist should not start playback.
 - There is only one playlist - saved as the aforementioned `playlist.m3u8`. Items can be added to it via drag and drop or clicking the plus button.
 - The plus button should open a system file picker. It should be possible to select one or more file.
-- Delete removes all selected rows.
+- Delete removes selected rows. On Android, a deliberate right swipe removes the row where the swipe started, not the current selection. Save the updated playlist without deleting the audio file. Removing the current track stops playback; removing an unrelated row does not.
 - Shift+Up and Shift+Down move the active end of the selection by one row, selecting the inclusive range from the starting row. Reversing direction shrinks the range. Plain Up and Down move one row from the active end and leave only the resulting row selected. Clicking a row selects only that row. Escape collapses the selection to its active row without moving it. One continuous accent-colored bar spans the selected rows on the left and is clipped to the playlist viewport.
 - Space starts the track at the active end of the selection. If that track is already playing or paused, Space toggles pause/resume without restarting it. If that track is waiting for analysis, Space cancels the pending start.
 - Left and Right seek to the previous and next two-second marks measured from the start of the current track (0:00, 0:02, 0:04, …). Skip the nearest mark in the requested direction if it is less than one second away; keep marks exactly one second away. At an exact mark, move to the adjacent mark in the requested direction. Clamp to the start or known end of the track. Pause audio while either seek key is held and resume on release only if playback was active.
@@ -66,4 +66,4 @@ accent = "#38BDF8"
 - Use [Symphonia](https://docs.rs/symphonia/) for decoding. Enable the same codecs and containers for playback and background analysis so all supported tracks can be analyzed.
 - Use [`ebur128`](https://docs.rs/ebur128/) to measure integrated loudness and true peak. On a cache miss, wait for the background analysis result before starting playback, without blocking the UI. Use a separate background decode pass to compute both the waveform and loudness for the entire track.
 - For the Linux MVP, support and test MP3, FLAC, WAV (PCM), Ogg Vorbis, and AAC in M4A. Test seeking in variable-bitrate files.
-- Before committing to the Android playback integration, prototype opening and seeking picker-provided `content://` tracks. Output support alone does not guarantee that picker-provided sources are seekable.
+- On Android (API 26+), use Rodio's AAudio output and the same Symphonia codec set as on Linux. On first play, analyze the selected document in a worker and validate cache entries against the read-only descriptor's metadata. Do not copy or rewrite source audio.

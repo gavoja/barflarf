@@ -103,6 +103,22 @@ pub fn analyze(
     extension: Option<&str>,
     scratch: &mut (impl Read + Write + Seek),
 ) -> Result<Analysis> {
+    analyze_with_progress(source, extension, scratch, |_| Ok(()))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnalysisProgress {
+    Decoding(Duration),
+    Waveform,
+}
+
+/// The progress callback may return an error to stop analysis.
+pub fn analyze_with_progress(
+    source: Box<dyn MediaSource>,
+    extension: Option<&str>,
+    scratch: &mut (impl Read + Write + Seek),
+    mut progress: impl FnMut(AnalysisProgress) -> Result<()>,
+) -> Result<Analysis> {
     let mut hint = Hint::new();
     if let Some(ext) = extension {
         hint.with_extension(ext);
@@ -186,6 +202,9 @@ pub fn analyze(
             frames.write_all(&record)?;
         }
         total_frames += (pcm.len() / channels) as u64;
+        progress(AnalysisProgress::Decoding(Duration::from_secs_f64(
+            total_frames as f64 / f64::from(format.rate),
+        )))?;
     }
 
     let (Some(spec), Some(meter), 1..) = (spec, meter, total_frames) else {
@@ -200,6 +219,7 @@ pub fn analyze(
     let mut buffer = [0; 4096 * FRAME_BYTES];
     let mut frame = 0_u64;
     while frame < total_frames {
+        progress(AnalysisProgress::Waveform)?;
         let count = (total_frames - frame).min(4096) as usize;
         let bytes = &mut buffer[..count * FRAME_BYTES];
         frames.read_exact(bytes)?;

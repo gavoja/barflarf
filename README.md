@@ -1,6 +1,6 @@
 # Barflarf
 
-A lightweight Linux audio player written in Rust, with a seekable waveform and loudness normalization. Supports MP3, FLAC, PCM WAV, Ogg Vorbis, and AAC in M4A.
+A lightweight audio player for Linux and Android written in Rust, with a seekable waveform and loudness normalization. Supports MP3, FLAC, PCM WAV, Ogg Vorbis, and AAC in M4A.
 
 ![Barflarf playing a demo track](docs/player.png)
 
@@ -42,15 +42,29 @@ makepkg -si
 
 Use `makepkg -s` to build without installing, or `sudo pacman -R barflarf` to uninstall.
 
-### Android UI prototype
+### Android player
 
-This builds an ARM64 NativeActivity library, not an APK. It shows demo data and has no playback, file picker, or persistence. It has not been tested on a device.
+Barflarf runs on Android 8 (API 26) or newer. Tap **+** to pick one or more audio files, then select a track and tap **Play**. Picking files never starts playback. Swipe a playlist row to the right to remove it without deleting the audio file. Tap the waveform to seek. On first play, Barflarf shows analysis progress and waits for loudness and waveform measurements. Stop or Pause cancels a pending start. Later plays reuse valid cached measurements.
 
-Install a JDK, Android SDK platform and build tools (tested with API 35), and NDK (tested with r28c). Set `ANDROID_HOME` and `ANDROID_NDK_HOME`, then run:
+The Android interface defaults to 1.5× on top of the device’s display-density scale. To change it, edit `Metrics.android-ui-scale` in [`ui/player.slint`](ui/player.slint) and rebuild the APK. Waveform bars and gaps still use fixed physical pixels.
+
+The picker needs a provider that exposes a seekable document. Tracks with retained read access are restored after relaunch; a track without a persistent grant is available for the current session only. Android Auto and lock-screen media controls are not implemented.
+
+To build a debug APK, install a JDK and the Rust target (`rustup target add aarch64-linux-android`). Place Google's [Android command-line tools](https://developer.android.com/studio#command-line-tools-only) under `~/.local/share/android-sdk/cmdline-tools/latest` (or set `ANDROID_HOME` to use another SDK directory). From the checkout, run:
+
+```sh
+./task_build_apk.sh
+```
+
+The script prompts for SDK licenses if needed and builds `target/debug/apk/barflarf.apk`, including the Java document-picker bridge. Use the script rather than `cargo apk build` directly. To install it on a USB-connected phone with USB debugging enabled, run `./task_install_apk_on_device.sh`.
+
+On x86_64 Linux, run `./task_start_android_emulator.sh` to set up and start the API 35 `barflarf-test` virtual device. After the emulator boots, run `./task_install_apk_on_emulator.sh` in a second terminal to build and install the x86_64 APK, then open **Barflarf** in the app drawer.
+
+The pinned Slint build needs NDK r30 (`30.0.16248370`); APKs built with older NDKs can fail at launch. To build only the native library, set `ANDROID_HOME` and `ANDROID_NDK_HOME` to the SDK and NDK directories, then run:
 
 ```sh
 rustup target add aarch64-linux-android
-export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android23-clang"
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang"
 cargo build --locked --lib --target aarch64-linux-android
 ```
 
@@ -62,7 +76,7 @@ cargo build --locked --lib --target aarch64-linux-android
 | Config | `~/.config/barflarf/config.toml` |
 | Analysis cache | `~/.cache/barflarf/analysis/` |
 
-Barflarf respects `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, and `XDG_CACHE_HOME`. It creates missing config and playlist files on launch and saves playlist edits automatically. The playlist is for internal use only; the cache can be deleted safely.
+On Linux, Barflarf respects `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, and `XDG_CACHE_HOME`. On Android, the playlist and config live in app-private storage and analysis lives in the app cache. Barflarf creates missing config and playlist files on launch. The playlist is for internal use only; the cache can be deleted safely.
 
 ## Configuration
 
@@ -78,7 +92,7 @@ accent = "#00AAD4"
 target_lufs = -18
 ```
 
-- **Colors** update immediately. Missing or invalid values use the defaults in [`ui/player.slint`](ui/player.slint).
+- **Colors** update immediately on Linux and at launch on Android. Missing or invalid values use the defaults in [`ui/player.slint`](ui/player.slint).
 - **Loudness** defaults to **−14 LUFS** with a **−1 dBTP** true-peak ceiling. Target changes apply at the next track start. Tracks without cached measurements wait for analysis; if it fails, they don’t play.
 
 ## Verification

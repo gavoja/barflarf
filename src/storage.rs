@@ -9,16 +9,19 @@ use std::{
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+#[cfg(target_os = "linux")]
 use url::Url;
 
 use crate::analysis::{Analysis, decode_waveform, encode_waveform};
 
+#[cfg(target_os = "linux")]
 pub struct Storage {
     pub playlist: PathBuf,
     pub config: PathBuf,
     pub cache: PathBuf,
 }
 
+#[cfg(target_os = "linux")]
 impl Storage {
     pub fn new() -> Result<Self> {
         let dirs = directories::ProjectDirs::from("", "", "Barflarf")
@@ -31,6 +34,7 @@ impl Storage {
     }
 }
 
+#[cfg(target_os = "linux")]
 pub fn load_playlist(path: &Path) -> Result<Vec<PathBuf>> {
     let content = match fs::read_to_string(path) {
         Ok(content) => content,
@@ -52,6 +56,7 @@ pub fn load_playlist(path: &Path) -> Result<Vec<PathBuf>> {
         .collect())
 }
 
+#[cfg(target_os = "linux")]
 pub fn save_playlist(path: &Path, tracks: &[PathBuf]) -> Result<()> {
     let mut text = String::new();
     for track in tracks {
@@ -67,7 +72,7 @@ pub fn save_playlist(path: &Path, tracks: &[PathBuf]) -> Result<()> {
     atomic_write(path, text.as_bytes())
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     staged_file(path, bytes)?.persist(path)?;
     Ok(())
 }
@@ -115,6 +120,7 @@ impl From<fs::Metadata> for Stamp {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Stamp {
     pub fn read(path: &Path) -> std::io::Result<Self> {
         fs::metadata(path).map(Self::from)
@@ -133,13 +139,13 @@ struct Entry {
     dbtp: Option<f64>,
 }
 
-fn cache_path(dir: &Path, track: &Path) -> PathBuf {
-    let hash = Sha256::digest(track.as_os_str().as_encoded_bytes());
+fn cache_path(dir: &Path, key: &[u8]) -> PathBuf {
+    let hash = Sha256::digest(key);
     dir.join(format!("{hash:x}.json"))
 }
 
-pub fn load_analysis(dir: &Path, track: &Path, stamp: Stamp) -> Option<Analysis> {
-    let entry: Entry = serde_json::from_slice(&fs::read(cache_path(dir, track)).ok()?).ok()?;
+pub fn load_analysis(dir: &Path, key: &[u8], stamp: Stamp) -> Option<Analysis> {
+    let entry: Entry = serde_json::from_slice(&fs::read(cache_path(dir, key)).ok()?).ok()?;
     if entry.version != ANALYSIS_VERSION || entry.stamp != stamp || entry.duration.is_zero() {
         return None;
     }
@@ -151,7 +157,7 @@ pub fn load_analysis(dir: &Path, track: &Path, stamp: Stamp) -> Option<Analysis>
     })
 }
 
-pub fn save_analysis(dir: &Path, track: &Path, stamp: Stamp, analysis: &Analysis) -> Result<()> {
+pub fn save_analysis(dir: &Path, key: &[u8], stamp: Stamp, analysis: &Analysis) -> Result<()> {
     let entry = Entry {
         version: ANALYSIS_VERSION,
         stamp,
@@ -160,7 +166,7 @@ pub fn save_analysis(dir: &Path, track: &Path, stamp: Stamp, analysis: &Analysis
         lufs: analysis.lufs,
         dbtp: analysis.dbtp,
     };
-    atomic_write(&cache_path(dir, track), &serde_json::to_vec(&entry)?)
+    atomic_write(&cache_path(dir, key), &serde_json::to_vec(&entry)?)
 }
 
 const DEFAULT_TARGET_LUFS: f64 = -14.0;
@@ -222,7 +228,7 @@ impl Config {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
@@ -307,18 +313,19 @@ mod tests {
             lufs: Some(-20.0),
             dbtp: Some(-3.0),
         };
-        save_analysis(&cache, &track, stamp, &result)?;
+        let key = track.as_os_str().as_encoded_bytes();
+        save_analysis(&cache, key, stamp, &result)?;
         assert_eq!(
-            load_analysis(&cache, &track, stamp).unwrap().waveform,
+            load_analysis(&cache, key, stamp).unwrap().waveform,
             result.waveform
         );
         fs::write(&track, b"replacement")?;
-        assert!(load_analysis(&cache, &track, Stamp::read(&track)?).is_none());
-        let entry = cache_path(&cache, &track);
+        assert!(load_analysis(&cache, key, Stamp::read(&track)?).is_none());
+        let entry = cache_path(&cache, key);
         let mut stale: Entry = serde_json::from_slice(&fs::read(&entry)?)?;
         stale.version = 1;
         fs::write(entry, serde_json::to_vec(&stale)?)?;
-        assert!(load_analysis(&cache, &track, stamp).is_none());
+        assert!(load_analysis(&cache, key, stamp).is_none());
         Ok(())
     }
 }

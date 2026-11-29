@@ -1,6 +1,3 @@
-mod audio;
-mod storage;
-
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -21,8 +18,9 @@ use slint::{
 use crate::{
     PlayerWindow, PlaylistRow,
     analysis::{self, Analysis},
+    audio::{self, playback_gain},
+    storage::{self, CONFIG_TEMPLATE, Config, Stamp, Storage},
 };
-use storage::{CONFIG_TEMPLATE, Config, Stamp, Storage};
 
 const SEEK_STEP: Duration = Duration::from_secs(2);
 const SEEK_REPEAT_INTERVAL: Duration = Duration::from_millis(100);
@@ -331,7 +329,11 @@ impl Player {
         let path = self.tracks[index].clone();
         let stamp =
             Stamp::read(&path).with_context(|| format!("Cannot open {}", path.display()))?;
-        if let Some(data) = storage::load_analysis(&self.storage.cache, &path, stamp) {
+        if let Some(data) = storage::load_analysis(
+            &self.storage.cache,
+            path.as_os_str().as_encoded_bytes(),
+            stamp,
+        ) {
             return self.load(index, stamp, &data);
         }
         self.stop();
@@ -487,18 +489,6 @@ fn duration_labels_show_hours_only_when_needed() {
             expected
         );
     }
-}
-
-fn playback_gain(data: &Analysis, target_lufs: f64) -> Result<f32> {
-    ensure!(
-        data.lufs.is_some_and(f64::is_finite) && data.dbtp.is_some_and(f64::is_finite),
-        "Cannot normalize track: no valid loudness and true-peak measurements"
-    );
-    Ok(analysis::normalization_gain(
-        data.lufs,
-        data.dbtp,
-        target_lufs,
-    ))
 }
 
 #[test]
@@ -770,7 +760,8 @@ fn bind(ui: &PlayerWindow, state: &Controller, picked: mpsc::Sender<Vec<PathBuf>
 }
 
 fn analyze_job(cache: &Path, path: &Path, stamp: Stamp) -> Result<Analysis> {
-    if let Some(cached) = storage::load_analysis(cache, path, stamp) {
+    if let Some(cached) = storage::load_analysis(cache, path.as_os_str().as_encoded_bytes(), stamp)
+    {
         return Ok(cached);
     }
     let file = File::open(path)?;
@@ -781,7 +772,9 @@ fn analyze_job(cache: &Path, path: &Path, stamp: Stamp) -> Result<Analysis> {
     let ext = path.extension().and_then(|ext| ext.to_str());
     let result = analysis::analyze(Box::new(file), ext, &mut tempfile::tempfile()?)?;
     ensure!(Stamp::read(path)? == stamp, "Track changed during analysis");
-    if let Err(err) = storage::save_analysis(cache, path, stamp, &result) {
+    if let Err(err) =
+        storage::save_analysis(cache, path.as_os_str().as_encoded_bytes(), stamp, &result)
+    {
         eprintln!("Barflarf cache: {err:#}");
     }
     Ok(result)

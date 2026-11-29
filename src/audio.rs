@@ -1,9 +1,21 @@
 use std::{fs::File, io::BufReader, path::Path};
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use rodio::{Decoder, OutputStream, OutputStreamBuilder, Sink};
 
-pub fn decode(file: File, path: &Path) -> Result<Decoder<BufReader<File>>> {
+use crate::analysis::{Analysis, normalization_gain};
+
+pub type TrackDecoder = Decoder<BufReader<File>>;
+
+pub fn playback_gain(data: &Analysis, target_lufs: f64) -> Result<f32> {
+    ensure!(
+        data.lufs.is_some_and(f64::is_finite) && data.dbtp.is_some_and(f64::is_finite),
+        "Cannot normalize track: no valid loudness and true-peak measurements"
+    );
+    Ok(normalization_gain(data.lufs, data.dbtp, target_lufs))
+}
+
+pub fn decode(file: File, path: &Path) -> Result<TrackDecoder> {
     let len = file.metadata()?.len();
     let mut builder = Decoder::builder()
         .with_data(BufReader::new(file))
@@ -23,12 +35,7 @@ pub struct Audio {
 }
 
 impl Audio {
-    pub fn start(
-        &mut self,
-        source: Decoder<BufReader<File>>,
-        gain: f32,
-        paused: bool,
-    ) -> Result<()> {
+    pub fn start(&mut self, source: TrackDecoder, gain: f32, paused: bool) -> Result<()> {
         if self.stream.is_none() {
             let mut stream = OutputStreamBuilder::open_default_stream()?;
             stream.log_on_drop(false);
@@ -50,7 +57,7 @@ impl Audio {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use rodio::Source;

@@ -343,6 +343,7 @@ dependencies = [
  "base64 0.22.1",
  "directories",
  "ebur128",
+ "jni 0.22.4",
  "rfd",
  "rodio",
  "serde",

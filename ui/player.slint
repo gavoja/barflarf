@@ -1,27 +1,33 @@
 import { ListView } from "std-widgets.slint";
 import "fonts/JetBrainsMono-Regular.ttf";
 
-global Metrics {
-    out property <length> window-padding: 4px;
-    out property <length> section-gap: 8px;
-    out property <length> button-gap: 2px;
-    out property <length> button-size: 40px;
-    out property <length> icon-size: 24px;
-    out property <length> elapsed-font-size: 14px;
-    out property <length> waveform-height: 92px;
-    out property <length> waveform-inset: 8px;
+export global Metrics {
+    in property <bool> is-android: false;
+    // Change this multiplier and rebuild the APK. 1 uses display density alone.
+    private property <float> android-ui-scale: 1.5;
+    private property <float> ui-scale: is-android ? android-ui-scale : 1;
+    out property <length> window-padding: 4px * ui-scale;
+    out property <length> section-gap: 8px * ui-scale;
+    out property <length> button-gap: 2px * ui-scale;
+    out property <length> button-size: 40px * ui-scale;
+    out property <length> icon-size: 24px * ui-scale;
+    out property <length> elapsed-font-size: 14px * ui-scale;
+    out property <length> waveform-height: 92px * ui-scale;
+    out property <length> waveform-inset: 8px * ui-scale;
     // Width, gap, and radius are measured in physical pixels.
     out property <int> waveform-bar-width: 3;
     out property <int> waveform-bar-gap: 3;
     out property <float> waveform-bar-radius: 1;
-    out property <length> playlist-row-height: 24px;
-    out property <length> playlist-text-inset: 8px;
-    out property <length> playlist-font-size: 14px;
-    out property <length> playlist-drag-threshold: 5px;
-    out property <length> playlist-scroll-edge: 12px;
-    out property <length> playlist-insertion-line-thickness: 3px;
-    out property <length> selection-width: 3px;
-    out property <length> status-font-size: 14px;
+    out property <length> playlist-row-height: 32px * ui-scale;
+    out property <length> playlist-text-inset: 8px * ui-scale;
+    out property <length> playlist-font-size: 14px * ui-scale;
+    out property <length> playlist-drag-threshold: 5px * ui-scale;
+    out property <length> playlist-swipe-threshold: 48px * ui-scale;
+    out property <length> playlist-scroll-edge: 12px * ui-scale;
+    out property <length> playlist-scroll-step: 6px * ui-scale;
+    out property <length> playlist-insertion-line-thickness: 3px * ui-scale;
+    out property <length> selection-width: 3px * ui-scale;
+    out property <length> status-font-size: 14px * ui-scale;
 }
 
 component IconButton inherits Rectangle {
@@ -30,7 +36,11 @@ component IconButton inherits Rectangle {
     in property <color> accent;
     accessible-role: button;
     callback activated;
-    width: Metrics.button-size;
+    // On narrow Android screens, let the row compress hitboxes without shrinking the icons.
+    min-width: Metrics.is-android ? Metrics.icon-size : Metrics.button-size;
+    preferred-width: Metrics.button-size;
+    max-width: Metrics.button-size;
+    horizontal-stretch: 1;
     height: Metrics.button-size;
     Image {
         source: root.icon;
@@ -87,6 +97,7 @@ export component PlayerWindow inherits Window {
     callback set-selection-active(bool);
     callback reorder(int);
     callback remove();
+    callback remove-track(int);
     callback analysis-ready();
     callback picker-ready();
 
@@ -137,7 +148,10 @@ export component PlayerWindow inherits Window {
             return reject;
         }
         VerticalLayout {
-            padding: Metrics.window-padding;
+            padding-top: Metrics.window-padding + root.safe-area-insets.top;
+            padding-bottom: Metrics.window-padding + root.safe-area-insets.bottom;
+            padding-left: Metrics.window-padding + root.safe-area-insets.left;
+            padding-right: Metrics.window-padding + root.safe-area-insets.right;
             spacing: Metrics.section-gap;
             HorizontalLayout {
                 alignment: center;
@@ -204,7 +218,10 @@ export component PlayerWindow inherits Window {
                     for track[i] in root.tracks: Rectangle {
                         property <color> row-ink: i == root.current ? root.accent : root.ink;
                         height: Metrics.playlist-row-height;
+                        clip: Metrics.is-android;
                         HorizontalLayout {
+                            x: swipe.swiping ? max(0px, swipe.distance-x) : 0px;
+                            width: parent.width;
                             padding-left: Metrics.playlist-text-inset;
                             padding-right: Metrics.playlist-text-inset;
                             spacing: Metrics.playlist-text-inset;
@@ -225,10 +242,29 @@ export component PlayerWindow inherits Window {
                                 font-size: Metrics.playlist-font-size;
                             }
                         }
+                        swipe := SwipeGestureHandler {
+                            enabled: Metrics.is-android;
+                            width: parent.width;
+                            height: parent.height;
+                            handle-swipe-right: true;
+                            property <length> distance-x: self.current-position.x - self.pressed-position.x;
+                            swiped => {
+                                let dy = abs(self.current-position.y - self.pressed-position.y);
+                                if self.distance-x >= Metrics.playlist-swipe-threshold && self.distance-x >= 2 * dy {
+                                    root.remove-track(i);
+                                }
+                            }
+                            TouchArea {
+                                enabled: Metrics.is-android;
+                                clicked => { keys.focus(); root.select(i); }
+                                double-clicked => { root.activate(i); }
+                            }
+                        }
                     }
                 }
-                // Keep the grab in viewport coordinates, independent of recycled list rows.
+                // Desktop reorder grabs in viewport coordinates, independent of recycled list rows.
                 playlist-pointer := TouchArea {
+                    enabled: !Metrics.is-android;
                     width: list.width;
                     height: list.visible-height;
                     property <int> source-row: -1;
@@ -286,10 +322,10 @@ export component PlayerWindow inherits Window {
                     triggered => {
                         if playlist-pointer.mouse-x >= 0px && playlist-pointer.mouse-x < playlist-pointer.width {
                             if playlist-pointer.mouse-y >= 0px && playlist-pointer.mouse-y < Metrics.playlist-scroll-edge {
-                                list.content-y = min(0px, list.content-y + 6px);
+                                list.content-y = min(0px, list.content-y + Metrics.playlist-scroll-step);
                             } else if playlist-pointer.mouse-y < list.visible-height
                                 && playlist-pointer.mouse-y > list.visible-height - Metrics.playlist-scroll-edge {
-                                list.content-y = max(min(0px, list.visible-height - list.content-height), list.content-y - 6px);
+                                list.content-y = max(min(0px, list.visible-height - list.content-height), list.content-y - Metrics.playlist-scroll-step);
                             }
                         }
                     }
@@ -320,6 +356,7 @@ export component PlayerWindow inherits Window {
                 text: root.status;
                 color: root.ink;
                 font-size: Metrics.status-font-size;
+                wrap: Metrics.is-android ? TextWrap.word-wrap : TextWrap.no-wrap;
                 overflow: elide;
             }
         }

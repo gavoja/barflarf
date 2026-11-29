@@ -3,6 +3,11 @@ pub mod analysis;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 slint::include_modules!();
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod audio;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod storage;
+
 #[cfg(target_os = "linux")]
 mod desktop;
 #[cfg(target_os = "linux")]
@@ -62,33 +67,12 @@ fn waveform_columns_average_energy_and_keep_fixed_width_sampling() {
 }
 
 #[cfg(target_os = "android")]
+mod android;
+
+#[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 fn android_main(app: slint::android::AndroidApp) {
-    use slint::ComponentHandle;
-    slint::android::init(app).unwrap();
-    let ui = PlayerWindow::new().unwrap();
-    bind_waveform(&ui);
-    ui.set_status("Android UI prototype — playback and picker not connected".into());
-    ui.set_tracks(slint::ModelRc::new(slint::VecModel::from(vec![
-        PlaylistRow {
-            title: "Example track".into(),
-            duration: "3:24".into(),
-        },
-        PlaylistRow {
-            title: "Another track".into(),
-            duration: "5:12".into(),
-        },
-    ])));
-    ui.set_rms_levels(slint::ModelRc::new(slint::VecModel::from(
-        (0..256)
-            .map(|i| (i as f32 * 0.13).sin().abs())
-            .collect::<Vec<_>>(),
-    )));
-    let weak = ui.as_weak();
-    ui.on_seek(move |fraction| weak.unwrap().set_progress(fraction));
-    ui.on_select({
-        let weak = ui.as_weak();
-        move |index| weak.unwrap().set_selected(index)
-    });
-    ui.run().unwrap();
+    if let Err(error) = android::run(app) {
+        eprintln!("Barflarf: {error:#}");
+    }
 }
