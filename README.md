@@ -70,9 +70,9 @@ cargo build --locked --lib --target aarch64-linux-android
 
 ### Android Auto
 
-Add tracks in Barflarf on your phone first. Connect to Android Auto, then open **Barflarf → Playlist** on the head unit. The car can browse tracks for which Barflarf retained read access. Playback continues when the phone UI is closed, and the phone and car control the same player. Android Auto can play, pause, skip, and seek where the host exposes that control. Voice playback matches the displayed filename, not artist or album tags.
+Add tracks in Barflarf on your phone first. Connect to Android Auto, then open **Barflarf → Playlist** on the head unit. The car can browse tracks for which Barflarf retained read access. Playback continues when the phone UI is closed, and the phone and car control the same player. Android Auto can play, pause, skip, and seek where the host exposes that control. Voice playback matches the displayed filename, not artist or album tags. Now Playing uses the Barflarf logo in place of album covers.
 
-For a sideloaded debug APK, enable **Unknown sources** in [Android Auto developer settings](https://developer.android.com/training/cars/testing#allow-unknown-sources) if Barflarf doesn't appear. To test with Google's [Desktop Head Unit](https://developer.android.com/training/cars/testing/dhu), add two tracks, close the phone activity, and launch Barflarf from the head unit. Check browsing, play/pause, skipping, seeking, and switching between phone and car controls without restarting playback. This is Android Auto projection from the phone, not a standalone Android Automotive OS app.
+For a sideloaded debug APK, enable **Unknown sources** in [Android Auto developer settings](https://developer.android.com/training/cars/testing#allow-unknown-sources) if Barflarf doesn't appear. To test with Google's [Desktop Head Unit](https://developer.android.com/training/cars/testing/dhu), add two tracks, close the phone activity, and launch Barflarf from the head unit. Check browsing, play/pause, skipping, seeking, the logo on Now Playing, and switching between phone and car controls without restarting playback. This is Android Auto projection from the phone, not a standalone Android Automotive OS app.
 
 ## Storage
 

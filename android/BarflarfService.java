@@ -5,6 +5,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
+import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -50,6 +51,7 @@ public final class BarflarfService extends MediaBrowserService {
     private final Handler main = new Handler(Looper.getMainLooper());
     private List<MediaItem> catalog = Collections.emptyList();
     private MediaSession session;
+    private String artworkUri;
     private PendingIntent openPlayer;
     private AudioManager audio;
     private AudioFocusRequest focus;
@@ -67,6 +69,9 @@ public final class BarflarfService extends MediaBrowserService {
 
     @Override public void onCreate() {
         super.onCreate();
+        artworkUri = new Uri.Builder().scheme(ContentResolver.SCHEME_ANDROID_RESOURCE)
+                .authority(getPackageName()).appendPath("drawable").appendPath("barflarf_artwork")
+                .build().toString();
         audio = getSystemService(AudioManager.class);
         AudioAttributes attributes = new AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -222,6 +227,7 @@ public final class BarflarfService extends MediaBrowserService {
             session.setMetadata(id == 0 ? null : new MediaMetadata.Builder()
                     .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, Long.toString(id))
                     .putString(MediaMetadata.METADATA_KEY_TITLE, title)
+                    .putString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI, artworkUri)
                     .putLong(MediaMetadata.METADATA_KEY_DURATION, duration).build());
             PlaybackState.Builder playback = new PlaybackState.Builder().setActions(actions)
                     .setState(state, position, state == PlaybackState.STATE_PLAYING ? 1f : 0f, updated);
