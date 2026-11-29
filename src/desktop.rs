@@ -191,7 +191,7 @@ impl Player {
     }
 
     fn reorder(&mut self, delta: i32) {
-        let Some(range) = self.selection_range() else {
+        let Some(range) = self.selection_range().filter(|_| delta != 0) else {
             return;
         };
         let edge = if delta < 0 {
@@ -199,25 +199,24 @@ impl Player {
         } else {
             range.end - 1
         };
-        let Some(adjacent) = neighbor(edge, delta, self.tracks.len()) else {
+        let Some(destination) = neighbor(edge, delta, self.tracks.len()) else {
             return;
         };
+        let span = range.start.min(destination)..range.end.max(destination + 1);
         if delta < 0 {
-            self.tracks[adjacent..range.end].rotate_left(1);
+            self.tracks[span.clone()].rotate_right(range.len());
         } else {
-            self.tracks[range.start..=adjacent].rotate_right(1);
+            self.tracks[span.clone()].rotate_left(range.len());
         }
         let moved = |i| {
-            if i == adjacent {
-                if delta < 0 {
-                    range.end - 1
-                } else {
-                    range.start
-                }
-            } else if range.contains(&i) {
+            if range.contains(&i) {
                 i.checked_add_signed(delta as isize).unwrap()
-            } else {
+            } else if !span.contains(&i) {
                 i
+            } else if delta < 0 {
+                i + range.len()
+            } else {
+                i - range.len()
             }
         };
         self.current = self.current.map(moved);

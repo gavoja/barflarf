@@ -17,6 +17,9 @@ global Metrics {
     out property <length> playlist-row-height: 24px;
     out property <length> playlist-text-inset: 8px;
     out property <length> playlist-font-size: 14px;
+    out property <length> playlist-drag-threshold: 5px;
+    out property <length> playlist-scroll-edge: 12px;
+    out property <length> playlist-insertion-line-thickness: 3px;
     out property <length> selection-width: 3px;
     out property <length> status-font-size: 11px;
 }
@@ -90,7 +93,7 @@ export component PlayerWindow inherits Window {
 
     forward-focus: keys;
     changed selected => {
-        if root.selected >= 0 {
+        if root.selected >= 0 && !playlist-pointer.dragging {
             let top = root.selected * Metrics.playlist-row-height;
             let bottom = top + Metrics.playlist-row-height;
             if top < -list.content-y {
@@ -102,6 +105,7 @@ export component PlayerWindow inherits Window {
     }
     keys := FocusScope {
         key-pressed(event) => {
+            playlist-pointer.reset();
             if event.text == " " { root.toggle(); return accept; }
             if event.text == Key.LeftArrow { root.seek-key(false, true); return accept; }
             if event.text == Key.RightArrow { root.seek-key(true, true); return accept; }
@@ -211,11 +215,84 @@ export component PlayerWindow inherits Window {
                                 font-size: Metrics.playlist-font-size;
                             }
                         }
-                        TouchArea {
-                            clicked => { keys.focus(); root.select(i); }
-                            double-clicked => { root.activate(i); }
+                    }
+                }
+                // Keep the grab in viewport coordinates, independent of recycled list rows.
+                playlist-pointer := TouchArea {
+                    width: list.width;
+                    height: list.visible-height;
+                    property <int> source-row: -1;
+                    property <bool> dragging: false;
+                    property <int> target-row: clamp(self.row-at(self.mouse-y), 0, root.tracks.length - 1);
+                    mouse-cursor: self.dragging ? MouseCursor.grabbing : MouseCursor.default;
+
+                    pure function row-at(y: length) -> int {
+                        return floor((y - list.content-y) / Metrics.playlist-row-height);
+                    }
+                    function reset() {
+                        self.source-row = -1;
+                        self.dragging = false;
+                    }
+                    pointer-event(event) => {
+                        if event.kind == PointerEventKind.cancel {
+                            self.reset();
+                        } else if event.button == PointerEventButton.left {
+                            if event.kind == PointerEventKind.down {
+                                let row = self.row-at(self.mouse-y);
+                                if row >= 0 && row < root.tracks.length {
+                                    self.source-row = row;
+                                    keys.focus();
+                                }
+                            } else if event.kind == PointerEventKind.up {
+                                let delta = self.target-row - self.source-row;
+                                let drop = self.dragging && self.mouse-x >= 0px && self.mouse-x < self.width
+                                    && self.mouse-y >= 0px && self.mouse-y < self.height;
+                                self.reset();
+                                if drop && delta != 0 { root.reorder(delta); }
+                            }
                         }
                     }
+                    moved => {
+                        if self.pressed && self.source-row >= 0 && !self.dragging
+                            && abs(self.mouse-y - self.pressed-y) >= Metrics.playlist-drag-threshold {
+                            self.dragging = true;
+                            root.select(self.source-row);
+                        }
+                    }
+                    clicked => {
+                        if !self.dragging && self.source-row >= 0 && self.source-row == self.row-at(self.mouse-y) {
+                            root.select(self.source-row);
+                        }
+                    }
+                    double-clicked => {
+                        if !self.dragging && self.source-row >= 0 {
+                            root.activate(self.source-row);
+                        }
+                    }
+                }
+                Timer {
+                    interval: 35ms;
+                    running: playlist-pointer.dragging;
+                    triggered => {
+                        if playlist-pointer.mouse-x >= 0px && playlist-pointer.mouse-x < playlist-pointer.width {
+                            if playlist-pointer.mouse-y >= 0px && playlist-pointer.mouse-y < Metrics.playlist-scroll-edge {
+                                list.content-y = min(0px, list.content-y + 6px);
+                            } else if playlist-pointer.mouse-y < list.visible-height
+                                && playlist-pointer.mouse-y > list.visible-height - Metrics.playlist-scroll-edge {
+                                list.content-y = max(min(0px, list.visible-height - list.content-height), list.content-y - 6px);
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    property <int> target: playlist-pointer.target-row;
+                    visible: playlist-pointer.dragging && target != playlist-pointer.source-row;
+                    x: 0;
+                    y: clamp(list.content-y + (target + (target > playlist-pointer.source-row ? 1 : 0))
+                        * Metrics.playlist-row-height, 0px, list.visible-height - self.height);
+                    width: list.width;
+                    height: Metrics.playlist-insertion-line-thickness;
+                    background: root.accent;
                 }
                 // A single bar, clipped to the visible list, avoids repaint seams between rows.
                 Rectangle {

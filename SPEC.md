@@ -44,6 +44,7 @@ accent = "#38BDF8"
 - Accent marks elaped playback.
 - Playlist should be automatically saved.
 - Ctrl+Up and Ctrl+Down move the selection by one row as a block, preserving its order. A selection at the edge in the direction of travel stays put.
+- On desktop, dragging a playlist row selects and moves that row alone. Show the insertion position, scroll near the top or bottom edge while dragging, and commit the move only on release inside the playlist. Reordering does not interrupt playback.
 - Adding tracks to playlist should not start playback.
 - There is only one playlist - saved as the aforementioned `playlist.m3u8`. Items can be added to it via drag and drop or clicking the plus button.
 - The plus button should open a system file picker. It should be possible to select one or more file.
