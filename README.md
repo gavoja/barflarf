@@ -29,7 +29,7 @@ Install Rust 1.95+, a C toolchain, `pkg-config`, and ALSA development files (`al
 cargo run --release --locked
 ```
 
-On Wayland, Barflarf runs under XWayland (`xorg-xwayland` on Arch) to support drag and drop. The file picker requires `xdg-desktop-portal` and a FileChooser backend.
+Barflarf runs natively on Wayland or X11. A pinned Slint development revision provides Winit 0.31 beta and native Wayland drag-and-drop until a Slint release includes it. The system file picker requires `xdg-desktop-portal` and a FileChooser backend.
 
 ### Arch package
 

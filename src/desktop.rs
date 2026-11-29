@@ -15,10 +15,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use slint::{
     Color, ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel, Weak,
-    winit_030::{
-        EventResult, SlintEvent, WinitWindowAccessor,
-        winit::{event::WindowEvent, event_loop::EventLoop, platform::x11::EventLoopBuilderExtX11},
-    },
+    winit_031::{EventResult, WinitWindowAccessor, winit::event::WindowEvent},
 };
 
 use crate::{
@@ -756,14 +753,11 @@ fn bind(ui: &PlayerWindow, state: &Controller, picked: mpsc::Sender<Vec<PathBuf>
             return;
         }
         player.picker_open = true;
-        let mut dialog = rfd::FileDialog::new()
+        let dialog = rfd::FileDialog::new()
             .set_title("Add audio to Barflarf")
             .add_filter("Audio files", &["mp3", "flac", "wav", "ogg", "oga", "m4a"])
-            .add_filter("All files", &["*"]);
-        player
-            .ui()
-            .window()
-            .with_winit_window(|window| dialog = dialog.clone().set_parent(window));
+            .add_filter("All files", &["*"])
+            .set_parent(&player.ui().window().window_handle());
         let weak = player.ui.clone();
         let picked = picked.clone();
         std::thread::spawn(move || {
@@ -794,14 +788,11 @@ fn analyze_job(cache: &Path, path: &Path, stamp: Stamp) -> Result<Analysis> {
 }
 
 pub fn run() -> Result<()> {
-    // Winit 0.30 delivers file-drop events on X11, but not native Wayland.
-    let mut event_loop = EventLoop::<SlintEvent>::with_user_event();
-    event_loop.with_x11();
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
-        .with_winit_event_loop_builder(event_loop)
         .select()?;
+    slint::set_xdg_app_id("barflarf")?;
     let ui = PlayerWindow::new()?;
     crate::bind_waveform(&ui);
     let storage = Storage::new()?;
@@ -899,14 +890,24 @@ pub fn run() -> Result<()> {
             }
         }
     });
+    ui.set_file_drops_enabled(true);
+    ui.on_has_dropped_files(|data| data.has_file_paths());
+    ui.on_drop_files({
+        let state = Rc::clone(&state);
+        move |data| {
+            let Ok(paths) = data.file_paths() else {
+                return false;
+            };
+            let mut player = state.borrow_mut();
+            let before = player.tracks.len();
+            player.add(paths.map(Path::to_path_buf).collect());
+            player.tracks.len() > before
+        }
+    });
     ui.show()?;
     ui.window().on_winit_window_event({
         let state = Rc::clone(&state);
         move |_, event| {
-            if let WindowEvent::DroppedFile(path) = event {
-                state.borrow_mut().add(vec![path.clone()]);
-                return EventResult::PreventDefault;
-            }
             if matches!(event, WindowEvent::Focused(false)) && state.borrow().seeking() {
                 // The window may not receive key releases after losing focus.
                 state.borrow_mut().seek_keys = [false; 2];

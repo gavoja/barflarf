@@ -76,6 +76,9 @@ export component PlayerWindow inherits Window {
     callback previous();
     callback next();
     callback add();
+    in property <bool> file-drops-enabled: false;
+    pure callback has-dropped-files(data-transfer) -> bool;
+    callback drop-files(data-transfer) -> bool;
     callback seek(float);
     callback seek-key(bool, bool);
     callback select(int);
@@ -102,6 +105,13 @@ export component PlayerWindow inherits Window {
                 list.content-y = list.visible-height - bottom;
             }
         }
+    }
+    DropArea {
+        width: root.width;
+        height: root.height;
+        enabled: root.file-drops-enabled;
+        can-drop(event) => { return root.has-dropped-files(event.data) ? DragAction.copy : DragAction.none; }
+        dropped(event) => { return root.drop-files(event.data) ? DragAction.copy : DragAction.none; }
     }
     keys := FocusScope {
         key-pressed(event) => {

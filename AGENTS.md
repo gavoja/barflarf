@@ -24,7 +24,7 @@
 
 ## Platform boundaries
 
-- **Linux** is the supported player. Winit 0.30 file drops use X11, including XWayland on Hyprland. The file picker uses the separate XDG FileChooser portal. Keep software rendering unless a task explicitly calls for changing it.
+- **Linux** is the supported player. The pinned Slint development revision uses Winit 0.31 for native Wayland and X11 file drops; switch to a released Slint version once it includes this backend. The file picker uses the separate XDG FileChooser portal. Keep software rendering unless a task explicitly calls for changing it.
 - **Android** currently cross-builds as an ARM64 NativeActivity library (API 23+), not a tested APK. The shared UI runs with demo data; playback, picker, persistence, and Android Auto are not implemented. Before adding audio integration, verify persistent picker permissions, reopening, and seeking on a real device. `content://` references are URIs, not filesystem paths.
 - **Windows** is not wired up or verified. The non-Linux executable entry point is a stub. A port needs a native window and picker setup, Windows-compatible file identity and playlist paths, and playback/drop/persistence verification on Windows.
 
