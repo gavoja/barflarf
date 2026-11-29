@@ -26,6 +26,13 @@ const OUTPUT_STALL_TIMEOUT: Duration = Duration::from_secs(2);
 const PREVIOUS_INTERVAL: Duration = Duration::from_millis(200);
 const ANALYSIS_UPDATE_INTERVAL: Duration = Duration::from_millis(300);
 
+// android.media.session.PlaybackState values.
+const STATE_STOPPED: i32 = 1;
+const STATE_PAUSED: i32 = 2;
+const STATE_PLAYING: i32 = 3;
+const STATE_BUFFERING: i32 = 6;
+const STATE_ERROR: i32 = 7;
+
 pub(super) enum Command {
     Play(Option<u64>),
     Search(String),
@@ -277,7 +284,7 @@ impl AnalysisWorker {
                 None => {
                     // Cloned descriptors share an offset; analysis finishes before playback.
                     let mut scratch = tempfile::tempfile_in(&self.cache)?;
-                    let data = analysis::analyze_with_progress(
+                    let data = analysis::analyze(
                         Box::new(file.try_clone()?),
                         extension,
                         &mut scratch,
@@ -428,24 +435,16 @@ impl Player {
     fn publish_session(&self) {
         let track = self.now().and_then(|id| self.state.track(id));
         let state = if self.pending.is_some() {
-            6
-        }
-        // STATE_BUFFERING
-        else if self.failed {
-            7
-        }
-        // STATE_ERROR
-        else if self.playing {
-            3
-        }
-        // STATE_PLAYING
-        else if self.gain.is_some() {
-            2
-        }
-        // STATE_PAUSED
-        else {
-            1
-        }; // STATE_STOPPED
+            STATE_BUFFERING
+        } else if self.failed {
+            STATE_ERROR
+        } else if self.playing {
+            STATE_PLAYING
+        } else if self.gain.is_some() {
+            STATE_PAUSED
+        } else {
+            STATE_STOPPED
+        };
         self.platform.publish_state(
             state,
             track,
@@ -611,7 +610,7 @@ impl Player {
         let gain = if let Some(data) = &data {
             let config = fs::read_to_string(&self.config)
                 .map_or_else(|_| Config::default(), |text| Config::parse(&text));
-            audio::playback_gain(data, config.target_lufs)?
+            analysis::playback_gain(data, config.target_lufs)?
         } else {
             self.gain.expect("reopening a loaded track")
         };
@@ -631,11 +630,7 @@ impl Player {
             {
                 track.duration = data.duration;
             }
-            self.state.waveform = Arc::new(
-                data.waveform
-                    .map(|[rms, _]| analysis::decode_waveform_level(rms))
-                    .to_vec(),
-            );
+            self.state.waveform = Arc::new(data.levels());
         }
         self.gain = Some(gain);
         self.output_start = self.state.position;

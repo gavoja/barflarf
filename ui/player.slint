@@ -74,7 +74,7 @@ export component PlayerWindow inherits Window {
     in property <[float]> rms-levels;
     pure callback waveform-columns([float], int) -> [float];
     in property <float> progress;
-    in property <int> elapsed-seconds;
+    in property <string> elapsed: "0:00";
     in property <int> selected: -1;
     in property <int> selection-anchor: -1;
     private property <int> selection-start: root.selection-anchor < 0 ? root.selected : min(root.selected, root.selection-anchor);
@@ -102,10 +102,6 @@ export component PlayerWindow inherits Window {
     callback remove-track(int);
     callback analysis-ready();
     callback picker-ready();
-
-    pure function two-digits(value: int) -> string {
-        return value < 10 ? "0\{value}" : "\{value}";
-    }
 
     forward-focus: keys;
     changed selected => {
@@ -166,14 +162,7 @@ export component PlayerWindow inherits Window {
                 IconButton { icon: @image-url("icons/add.svg"); ink: root.ink; accent: root.accent; accessible-label: "Add tracks"; activated => { root.add(); } }
             }
             Text {
-                text: {
-                    let minutes = floor(root.elapsed-seconds / 60);
-                    let seconds = Math.mod(root.elapsed-seconds, 60);
-                    if minutes >= 60 {
-                        return "\{floor(minutes / 60)}:\{root.two-digits(Math.mod(minutes, 60))}:\{root.two-digits(seconds)}";
-                    }
-                    return "\{root.two-digits(minutes)}:\{root.two-digits(seconds)}";
-                }
+                text: root.elapsed;
                 horizontal-alignment: center;
                 color: root.ink;
                 font-size: Metrics.elapsed-font-size;

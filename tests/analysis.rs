@@ -1,36 +1,12 @@
-use std::io::Cursor;
+use std::{io::Cursor, time::Duration};
 
 use barflarf::analysis::{
-    AnalysisProgress, BUCKETS, analyze_with_progress, decode_waveform, decode_waveform_level,
-    encode_waveform, normalization_gain,
+    Analysis, AnalysisProgress, BUCKETS, analyze, decode_waveform, encode_waveform, playback_gain,
 };
-use symphonia::core::io::MediaSource;
-
-struct Memory(Cursor<Vec<u8>>);
-
-impl std::io::Read for Memory {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.0.read(buf)
-    }
-}
-
-impl std::io::Seek for Memory {
-    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
-        self.0.seek(pos)
-    }
-}
-
-impl MediaSource for Memory {
-    fn is_seekable(&self) -> bool {
-        true
-    }
-    fn byte_len(&self) -> Option<u64> {
-        Some(self.0.get_ref().len() as u64)
-    }
-}
+use base64::{Engine, engine::general_purpose::STANDARD};
 
 #[test]
-fn waveform_stores_rms_and_peak_per_time_bucket() -> anyhow::Result<()> {
+fn waveform_stores_rms_per_time_bucket() -> anyhow::Result<()> {
     let frames = 2 * BUCKETS;
     let data_bytes = (frames * 4) as u32;
     let mut wav = b"RIFF".to_vec();
@@ -58,8 +34,8 @@ fn waveform_stores_rms_and_peak_per_time_bucket() -> anyhow::Result<()> {
         }
     }
     let mut updates = Vec::new();
-    let data = analyze_with_progress(
-        Box::new(Memory(Cursor::new(wav.clone()))),
+    let data = analyze(
+        Box::new(Cursor::new(wav.clone())),
         Some("wav"),
         &mut Cursor::new(Vec::new()),
         |progress| {
@@ -72,42 +48,62 @@ fn waveform_stores_rms_and_peak_per_time_bucket() -> anyhow::Result<()> {
         Some(AnalysisProgress::Decoding(_))
     ));
     assert_eq!(updates.last(), Some(&AnalysisProgress::Waveform));
-    let error = analyze_with_progress(
-        Box::new(Memory(Cursor::new(wav))),
+    let error = analyze(
+        Box::new(Cursor::new(wav)),
         Some("wav"),
         &mut Cursor::new(Vec::new()),
         |_| anyhow::bail!("analysis canceled"),
     )
     .unwrap_err();
     assert_eq!(error.to_string(), "analysis canceled");
-    assert_eq!(data.waveform[0], [0, 0]);
-    assert!(data.waveform[4..].iter().all(|&bucket| bucket == [0, 0]));
-    for (&bucket, expected) in data.waveform[1..4].iter().zip([
-        [0.5, 1.0],
-        [0.125_f32.sqrt(), 0.5],
-        [0.03125_f32.sqrt(), 0.25],
-    ]) {
-        for (amplitude, expected) in bucket.map(decode_waveform_level).into_iter().zip(expected) {
-            assert!((20.0 * (amplitude / expected).log10()).abs() < 0.16);
-        }
+    let levels = data.levels();
+    assert_eq!(levels[0], 0.0);
+    assert!(levels[4..].iter().all(|&level| level == 0.0));
+    for (&amplitude, expected) in
+        levels[1..4]
+            .iter()
+            .zip([0.5, 0.125_f32.sqrt(), 0.03125_f32.sqrt()])
+    {
+        assert!((20.0 * (amplitude / expected).log10()).abs() < 0.16);
     }
     let encoded = encode_waveform(&data.waveform);
-    assert_eq!(encoded.len(), 3 + 10924);
-    assert!(encoded.starts_with("v2:") && encoded.ends_with('='));
+    assert_eq!(encoded.len(), 3 + 5464);
+    assert!(encoded.starts_with("v3:") && encoded.ends_with("=="));
     assert_eq!(decode_waveform(&encoded), Some(data.waveform));
-    assert!(decode_waveform("v2:AAAA").is_none());
-    assert!(decode_waveform("v1:AAAA").is_none());
+    // Older [RMS, peak] payloads and other versions are rejected.
+    let v2 = STANDARD.encode([0_u8; 2 * BUCKETS]);
+    assert!(decode_waveform(&format!("v2:{v2}")).is_none());
+    assert!(decode_waveform(&format!("v3:{v2}")).is_none());
+    assert!(decode_waveform(&format!("v2:{}", &encoded[3..])).is_none());
+    assert!(decode_waveform("v3:AAAA").is_none());
     Ok(())
 }
 
 #[test]
 fn normalization_targets_loudness_unless_true_peak_limits_it() {
-    let gain_db =
-        |lufs, peak, target| 20.0 * normalization_gain(Some(lufs), Some(peak), target).log10();
+    let analysis = |lufs, dbtp| Analysis {
+        waveform: [0; BUCKETS],
+        duration: Duration::from_secs(1),
+        lufs,
+        dbtp,
+    };
+    let gain_db = |lufs, peak, target| {
+        20.0 * playback_gain(&analysis(Some(lufs), Some(peak)), target)
+            .unwrap()
+            .log10()
+    };
     assert!((gain_db(-20.0, -10.0, -14.0) - 6.0).abs() < 0.0001);
     assert!((gain_db(-20.0, -10.0, -18.0) - 2.0).abs() < 0.0001);
     assert!((gain_db(-20.0, -3.0, -8.0) - 2.0).abs() < 0.0001);
+    assert!((gain_db(-20.0, -3.0, -14.0) - 2.0).abs() < 0.0001);
     assert!((gain_db(-10.0, 0.0, -14.0) + 4.0).abs() < 0.0001);
-    assert_eq!(normalization_gain(None, Some(-10.0), -18.0), 1.0);
-    assert_eq!(normalization_gain(Some(-20.0), Some(f64::NAN), -18.0), 1.0);
+    // Playback requires both finite measurements.
+    for (lufs, dbtp) in [
+        (None, Some(-3.0)),
+        (Some(-20.0), None),
+        (Some(-20.0), Some(f64::INFINITY)),
+        (Some(f64::NAN), Some(-3.0)),
+    ] {
+        assert!(playback_gain(&analysis(lufs, dbtp), -14.0).is_err());
+    }
 }

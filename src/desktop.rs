@@ -11,20 +11,88 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use slint::{
-    Color, ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel, Weak,
+    ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel, Weak,
     winit_031::{EventResult, WinitWindowAccessor, winit::event::WindowEvent},
 };
+use url::Url;
 
 use crate::{
-    PlayerWindow, PlaylistRow,
-    analysis::{self, Analysis},
-    audio::{self, playback_gain},
-    storage::{self, CONFIG_TEMPLATE, Config, Stamp, Storage},
+    analysis::{self, Analysis, playback_gain},
+    audio,
+    storage::{self, CONFIG_TEMPLATE, Config, Stamp},
+    ui::{self, PlayerWindow, PlaylistRow, duration_label},
 };
 
 const SEEK_STEP: Duration = Duration::from_secs(2);
 const SEEK_REPEAT_INTERVAL: Duration = Duration::from_millis(100);
 const PREVIOUS_DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(200);
+
+struct Storage {
+    playlist: PathBuf,
+    config: PathBuf,
+    cache: PathBuf,
+}
+
+impl Storage {
+    fn new() -> Result<Self> {
+        let dirs = directories::ProjectDirs::from("", "", "Barflarf")
+            .context("No per-user application directories")?;
+        Ok(Self {
+            playlist: dirs.data_dir().join("playlist.m3u8"),
+            config: dirs.config_dir().join("config.toml"),
+            cache: dirs.cache_dir().join("analysis"),
+        })
+    }
+}
+
+fn load_playlist(path: &Path) -> Result<Vec<PathBuf>> {
+    let content = match fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err.into()),
+    };
+    Ok(content
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .filter_map(|line| {
+            if line.starts_with("file://") {
+                Url::parse(line).ok()?.to_file_path().ok()
+            } else if line.starts_with('/') {
+                Some(PathBuf::from(line))
+            } else {
+                None
+            }
+        })
+        .collect())
+}
+
+/// Paths with line breaks are stored as `file://` URLs.
+fn save_playlist(path: &Path, tracks: &[PathBuf]) -> Result<()> {
+    let mut text = String::new();
+    for track in tracks {
+        if let Some(line) = track.to_str().filter(|s| !s.contains(['\n', '\r'])) {
+            text.push_str(line);
+        } else {
+            let url =
+                Url::from_file_path(track).map_err(|()| anyhow::anyhow!("Not an absolute path"))?;
+            text.push_str(url.as_str());
+        }
+        text.push('\n');
+    }
+    storage::atomic_write(path, text.as_bytes())
+}
+
+#[cfg(test)]
+#[test]
+fn playlist_preserves_order_duplicates_and_unusual_paths() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let playlist = dir.path().join("playlist.m3u8");
+    let tracks = ["/audio/é.flac", "/audio/line\nbreak.wav", "/audio/é.flac"].map(PathBuf::from);
+    save_playlist(&playlist, &tracks)?;
+    assert_eq!(load_playlist(&playlist)?, tracks);
+    assert!(!fs::read_to_string(playlist)?.contains("#EXTINF"));
+    Ok(())
+}
 
 struct Player {
     ui: Weak<PlayerWindow>,
@@ -115,7 +183,7 @@ impl Player {
     }
 
     fn save(&self) {
-        if let Err(err) = storage::save_playlist(&self.storage.playlist, &self.tracks) {
+        if let Err(err) = save_playlist(&self.storage.playlist, &self.tracks) {
             self.status(format!("Cannot save playlist: {err}"));
         }
     }
@@ -269,28 +337,13 @@ impl Player {
     }
 
     fn waveform(&self, data: Option<&Analysis>) {
-        let levels = data.map_or_else(Vec::new, |d| {
-            d.waveform
-                .iter()
-                .map(|&[rms, _]| analysis::decode_waveform_level(rms))
-                .collect::<Vec<_>>()
-        });
+        let levels = data.map_or_else(Vec::new, Analysis::levels);
         self.ui()
             .set_rms_levels(ModelRc::new(VecModel::from(levels)));
     }
 
     fn progress(&self, pos: Duration) {
-        let frac = self.duration.map_or(0.0, |d| {
-            (pos.as_secs_f32() / d.as_secs_f32()).clamp(0.0, 1.0)
-        });
-        let ui = self.ui();
-        if ui.get_progress() != frac {
-            ui.set_progress(frac);
-        }
-        let seconds = pos.as_secs().min(i32::MAX as u64) as i32;
-        if ui.get_elapsed_seconds() != seconds {
-            ui.set_elapsed_seconds(seconds);
-        }
+        ui::show_position(&self.ui(), pos, self.duration.unwrap_or_default());
     }
 
     fn seeking(&self) -> bool {
@@ -458,58 +511,6 @@ fn seek_steps_move_in_both_directions_and_respect_track_bounds() {
         seek_step_target(Duration::ZERO, None, false),
         Duration::ZERO
     );
-}
-
-fn duration_label(duration: Duration) -> SharedString {
-    let seconds = duration.as_secs();
-    if seconds >= 3600 {
-        format!(
-            "{}:{:02}:{:02}",
-            seconds / 3600,
-            seconds / 60 % 60,
-            seconds % 60
-        )
-        .into()
-    } else {
-        format!("{}:{:02}", seconds / 60, seconds % 60).into()
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn duration_labels_show_hours_only_when_needed() {
-    for (millis, expected) in [
-        (0, "0:00"),
-        (125_999, "2:05"),
-        (3_600_000, "1:00:00"),
-        (36_065_000, "10:01:05"),
-    ] {
-        assert_eq!(
-            duration_label(Duration::from_millis(millis)).as_str(),
-            expected
-        );
-    }
-}
-
-#[test]
-fn playback_requires_both_loudness_measurements() -> Result<()> {
-    let mut data = Analysis {
-        waveform: [[0; 2]; analysis::BUCKETS],
-        duration: Duration::from_secs(1),
-        lufs: Some(-20.0),
-        dbtp: Some(-3.0),
-    };
-    // The true-peak ceiling limits the desired +6 dB gain to +2 dB.
-    let gain = playback_gain(&data, -14.0)?;
-    assert!((20.0 * gain.log10() - 2.0).abs() < 0.0001);
-    data.lufs = None;
-    assert!(playback_gain(&data, -14.0).is_err());
-    data.lufs = Some(-20.0);
-    data.dbtp = None;
-    assert!(playback_gain(&data, -14.0).is_err());
-    data.dbtp = Some(f64::INFINITY);
-    assert!(playback_gain(&data, -14.0).is_err());
-    Ok(())
 }
 
 fn neighbor(index: usize, delta: i32, len: usize) -> Option<usize> {
@@ -770,7 +771,7 @@ fn analyze_job(cache: &Path, path: &Path, stamp: Stamp) -> Result<Analysis> {
         "Track changed before analysis"
     );
     let ext = path.extension().and_then(|ext| ext.to_str());
-    let result = analysis::analyze(Box::new(file), ext, &mut tempfile::tempfile()?)?;
+    let result = analysis::analyze(Box::new(file), ext, &mut tempfile::tempfile()?, |_| Ok(()))?;
     ensure!(Stamp::read(path)? == stamp, "Track changed during analysis");
     if let Err(err) =
         storage::save_analysis(cache, path.as_os_str().as_encoded_bytes(), stamp, &result)
@@ -787,7 +788,7 @@ pub fn run() -> Result<()> {
         .select()?;
     slint::set_xdg_app_id("barflarf")?;
     let ui = PlayerWindow::new()?;
-    crate::bind_waveform(&ui);
+    ui::bind_waveform(&ui);
     let storage = Storage::new()?;
     for (name, path, contents) in [
         ("config", &storage.config, CONFIG_TEMPLATE.as_bytes()),
@@ -797,7 +798,7 @@ pub fn run() -> Result<()> {
             ui.set_status(format!("Cannot create {name}: {err}").into());
         }
     }
-    let playlist = storage::load_playlist(&storage.playlist);
+    let playlist = load_playlist(&storage.playlist);
     if let Err(err) = &playlist {
         ui.set_status(format!("Cannot load playlist: {err}").into());
     }
@@ -918,18 +919,14 @@ pub fn run() -> Result<()> {
         }
     }
     let config = state.borrow().storage.config.clone();
-    let defaults = (ui.get_canvas(), ui.get_ink(), ui.get_accent());
+    let defaults = ui::default_colors(&ui);
     let weak = ui.as_weak();
     let apply = move || {
         let settings = Config::parse(&fs::read_to_string(&config).unwrap_or_default());
         let colors = settings.colors;
         let previous = std::mem::replace(&mut state.borrow_mut().config, settings);
         if previous.colors != colors {
-            let ui = weak.unwrap();
-            let rgb = |value: u32| Color::from_argb_encoded(0xFF00_0000 | value);
-            ui.set_canvas(colors.background.map_or(defaults.0, rgb));
-            ui.set_ink(colors.text.map_or(defaults.1, rgb));
-            ui.set_accent(colors.accent.map_or(defaults.2, rgb));
+            ui::apply_colors(&weak.unwrap(), defaults, colors);
         }
     };
     apply();

@@ -13,9 +13,12 @@ use jni::{
     objects::{JObject, JObjectArray, JString},
     refs::Global,
 };
-use slint::{Color, ComponentHandle, Timer, TimerMode, android::AndroidApp};
+use slint::{ComponentHandle, Timer, TimerMode, android::AndroidApp};
 
-use crate::{Metrics, PlayerWindow, bind_waveform, storage};
+use crate::{
+    storage,
+    ui::{self, Metrics, PlayerWindow},
+};
 
 mod media;
 mod playback;
@@ -179,20 +182,11 @@ pub(super) fn run(app: AndroidApp) -> Result<()> {
     slint::android::init(app)?;
     let ui = PlayerWindow::new()?;
     ui.global::<Metrics>().set_is_android(true);
-    bind_waveform(&ui);
+    ui::bind_waveform(&ui);
     ui.set_status("Tap + to add audio".into());
     if let Ok(text) = fs::read_to_string(&config) {
-        let colors = storage::Config::parse(&text).colors;
-        let color = |rgb| Color::from_argb_encoded(0xff00_0000 | rgb);
-        if let Some(rgb) = colors.background {
-            ui.set_canvas(color(rgb));
-        }
-        if let Some(rgb) = colors.text {
-            ui.set_ink(color(rgb));
-        }
-        if let Some(rgb) = colors.accent {
-            ui.set_accent(color(rgb));
-        }
+        let defaults = ui::default_colors(&ui);
+        ui::apply_colors(&ui, defaults, storage::Config::parse(&text).colors);
     }
 
     let _updates = view::bind(&ui);

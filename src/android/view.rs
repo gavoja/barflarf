@@ -6,7 +6,7 @@ use super::{
     media,
     playback::{Command, Snapshot},
 };
-use crate::{PlayerWindow, PlaylistRow};
+use crate::ui::{self, PlayerWindow, PlaylistRow, duration_label};
 
 pub(super) fn bind(ui: &PlayerWindow) -> Timer {
     let rows = Rc::new(VecModel::default());
@@ -194,15 +194,7 @@ fn render(ui: &PlayerWindow, rows: &VecModel<PlaylistRow>, last: &Snapshot, late
             .current
             .and_then(|id| latest.track(id))
             .map_or(Duration::ZERO, |track| track.duration);
-        ui.set_progress(if duration.is_zero() {
-            0.0
-        } else {
-            (latest.position.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0)
-        });
-        let elapsed = latest.position.as_secs().min(i32::MAX as u64) as i32;
-        if ui.get_elapsed_seconds() != elapsed {
-            ui.set_elapsed_seconds(elapsed);
-        }
+        ui::show_position(ui, latest.position, duration);
     }
     if last.status != latest.status {
         ui.set_status(latest.status.as_str().into());
@@ -210,21 +202,12 @@ fn render(ui: &PlayerWindow, rows: &VecModel<PlaylistRow>, last: &Snapshot, late
 }
 
 fn row(track: &super::Track) -> PlaylistRow {
-    let seconds = track.duration.as_secs();
-    let duration = if track.duration.is_zero() {
-        String::new()
-    } else if seconds >= 3600 {
-        format!(
-            "{}:{:02}:{:02}",
-            seconds / 3600,
-            seconds / 60 % 60,
-            seconds % 60
-        )
-    } else {
-        format!("{}:{:02}", seconds / 60, seconds % 60)
-    };
     PlaylistRow {
         title: track.name.as_str().into(),
-        duration: duration.into(),
+        duration: if track.duration.is_zero() {
+            Default::default()
+        } else {
+            duration_label(track.duration)
+        },
     }
 }

@@ -1,19 +1,9 @@
 use std::{fs::File, io::BufReader, path::Path};
 
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use rodio::{Decoder, OutputStream, OutputStreamBuilder, Sink};
 
-use crate::analysis::{Analysis, normalization_gain};
-
 pub type TrackDecoder = Decoder<BufReader<File>>;
-
-pub fn playback_gain(data: &Analysis, target_lufs: f64) -> Result<f32> {
-    ensure!(
-        data.lufs.is_some_and(f64::is_finite) && data.dbtp.is_some_and(f64::is_finite),
-        "Cannot normalize track: no valid loudness and true-peak measurements"
-    );
-    Ok(normalization_gain(data.lufs, data.dbtp, target_lufs))
-}
 
 pub fn decode(file: File, path: &Path) -> Result<TrackDecoder> {
     let len = file.metadata()?.len();
@@ -143,6 +133,7 @@ mod tests {
                 Box::new(File::open(&path)?),
                 Some(ext),
                 &mut tempfile::tempfile()?,
+                |_| Ok(()),
             )?;
             assert!(
                 (1.95..2.05).contains(&result.duration.as_secs_f64()),
@@ -151,9 +142,7 @@ mod tests {
             assert!((-23.0..-18.0).contains(&result.lufs.unwrap()), "{ext}");
             assert!((-20.0..-14.0).contains(&result.dbtp.unwrap()), "{ext}");
             assert!(
-                result.waveform[128..3968]
-                    .iter()
-                    .all(|&[rms, peak]| rms > 0 && peak >= rms),
+                result.waveform[128..3968].iter().all(|&rms| rms > 0),
                 "{ext}"
             );
             let mut source = decode(File::open(&path)?, &path)?;

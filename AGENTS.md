@@ -7,18 +7,19 @@
 | Path | Responsibility |
 | --- | --- |
 | [`ui/player.slint`](ui/player.slint) | Window layout, colors, `Metrics` sizing constants, keyboard bindings, and playlist/waveform rendering. `ui/icons/` and `ui/fonts/` are bundled by [`build.rs`](build.rs). |
-| [`src/desktop.rs`](src/desktop.rs) | Linux entry point, Slint bindings, playlist and transport state, analysis worker, and live config reload. |
+| [`src/desktop.rs`](src/desktop.rs) | Linux entry point, XDG directories and playlist file, Slint bindings, playlist and transport state, analysis worker, and live config reload. |
 | [`src/audio.rs`](src/audio.rs) | Shared Rodio output, sink lifecycle, and decoder setup. |
-| [`src/storage.rs`](src/storage.rs) | Linux directory resolution and playlist storage, shared TOML parsing, cache validation, and atomic writes. |
+| [`src/storage.rs`](src/storage.rs) | Shared TOML parsing, file identity stamps, analysis cache validation, and atomic writes. Platform directory resolution and playlist formats live in `desktop.rs` and `android.rs`. |
 | [`src/android.rs`](src/android.rs), [`src/android/`](src/android/) | Phone UI and picker bindings, JNI media bridge, and service-owned Android playback and playlist. [`android/`](android/) contains the Java activity, media browser service, and APK packaging. |
-| [`src/analysis.rs`](src/analysis.rs) | Stream-based Symphonia decoding, RMS and peak buckets, BS.1770 metrics via `ebur128`, and gain calculation. Keep this independent of Slint, file picking, and platform-specific paths. |
-| [`src/lib.rs`](src/lib.rs) | Shared waveform display resampling and Android entry point. [`src/main.rs`](src/main.rs) starts the Linux player. |
+| [`src/analysis.rs`](src/analysis.rs) | Stream-based Symphonia decoding, RMS buckets, BS.1770 metrics via `ebur128`, and gain calculation. Keep this independent of Slint, file picking, and platform-specific paths. |
+| [`src/ui.rs`](src/ui.rs) | Generated Slint types and display helpers shared by both platforms: waveform resampling, time labels, progress, and color overrides. |
+| [`src/lib.rs`](src/lib.rs) | Module wiring and the Android entry point. [`src/main.rs`](src/main.rs) starts the Linux player. |
 | [`tests/analysis.rs`](tests/analysis.rs) | Waveform format and normalization tests. Desktop modules also contain unit tests and the FFmpeg-backed codec/seek test. |
 
 ## Invariants to preserve
 
 - Never rewrite source audio or metadata. Playback and background analysis must support the same formats: MP3, FLAC, PCM WAV, Ogg Vorbis, and AAC in M4A. Keep decoding for analysis off the UI thread; a cache miss delays playback without blocking the UI.
-- Keep analysis version, source identity, and waveform encoding distinct. The `v2:` payload stores 4,096 equal-duration `[RMS, sample peak]` pairs as padded Base64; the exact encoding is in the spec. Bump the relevant cache or payload version when incompatible analysis changes land. The RMS display averages energy when merging buckets and does not interpolate when reusing them. Keep bar width and gap fixed in physical pixels as the available width changes.
+- Keep analysis version, source identity, and waveform encoding distinct. The `v3:` payload stores 4,096 equal-duration RMS levels as padded Base64; the exact encoding is in the spec. Bump the relevant cache or payload version when incompatible analysis changes land. The RMS display averages energy when merging buckets and does not interpolate when reusing them. Keep bar width and gap fixed in physical pixels as the available width changes.
 - Measure integrated loudness and true peak independently of the configured target. Apply gain once at track start, defaulting to −14 LUFS and limited by a −1 dBTP ceiling. With no valid measurements, do not start playback. Neither analysis completion nor a live target change should alter gain mid-track.
 - Keep selection separate from the current track. Adding tracks never starts playback. Space starts a different selected track or toggles pause on the current one. Held seek keys temporarily pause output without changing playback intent. A double-click on Previous must not audibly restart the current track. Stopping resets elapsed time; paused or stopped playback has no periodic progress redraws.
 - Resolve paths with `directories::ProjectDirs` and respect the XDG overrides on Linux. Keep `config.toml` in config, `playlist.m3u8` in persistent data, and analysis in cache. M3U is internal only; preserve order and duplicates and save automatically on edits. Initialize missing files without overwriting existing ones. Slint owns default colors; TOML overrides them, and missing or invalid values fall back to Slint.

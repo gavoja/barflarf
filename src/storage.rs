@@ -9,68 +9,8 @@ use std::{
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-#[cfg(target_os = "linux")]
-use url::Url;
 
 use crate::analysis::{Analysis, decode_waveform, encode_waveform};
-
-#[cfg(target_os = "linux")]
-pub struct Storage {
-    pub playlist: PathBuf,
-    pub config: PathBuf,
-    pub cache: PathBuf,
-}
-
-#[cfg(target_os = "linux")]
-impl Storage {
-    pub fn new() -> Result<Self> {
-        let dirs = directories::ProjectDirs::from("", "", "Barflarf")
-            .context("No per-user application directories")?;
-        Ok(Self {
-            playlist: dirs.data_dir().join("playlist.m3u8"),
-            config: dirs.config_dir().join("config.toml"),
-            cache: dirs.cache_dir().join("analysis"),
-        })
-    }
-}
-
-#[cfg(target_os = "linux")]
-pub fn load_playlist(path: &Path) -> Result<Vec<PathBuf>> {
-    let content = match fs::read_to_string(path) {
-        Ok(content) => content,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(err) => return Err(err.into()),
-    };
-    Ok(content
-        .trim_start_matches('\u{feff}')
-        .lines()
-        .filter_map(|line| {
-            if line.starts_with("file://") {
-                Url::parse(line).ok()?.to_file_path().ok()
-            } else if line.starts_with('/') {
-                Some(PathBuf::from(line))
-            } else {
-                None
-            }
-        })
-        .collect())
-}
-
-#[cfg(target_os = "linux")]
-pub fn save_playlist(path: &Path, tracks: &[PathBuf]) -> Result<()> {
-    let mut text = String::new();
-    for track in tracks {
-        if let Some(line) = track.to_str().filter(|s| !s.contains(['\n', '\r'])) {
-            text.push_str(line);
-        } else {
-            let url =
-                Url::from_file_path(track).map_err(|()| anyhow::anyhow!("Not an absolute path"))?;
-            text.push_str(url.as_str());
-        }
-        text.push('\n');
-    }
-    atomic_write(path, text.as_bytes())
-}
 
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     staged_file(path, bytes)?.persist(path)?;
@@ -233,18 +173,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn playlist_preserves_order_duplicates_and_unusual_paths() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let playlist = dir.path().join("playlist.m3u8");
-        let tracks =
-            ["/audio/é.flac", "/audio/line\nbreak.wav", "/audio/é.flac"].map(PathBuf::from);
-        save_playlist(&playlist, &tracks)?;
-        assert_eq!(load_playlist(&playlist)?, tracks);
-        assert!(!fs::read_to_string(playlist)?.contains("#EXTINF"));
-        Ok(())
-    }
-
-    #[test]
     fn config_only_overrides_valid_colors() {
         for input in ["", "bad [toml", CONFIG_TEMPLATE] {
             assert_eq!(Config::parse(input).colors, ColorOverrides::default());
@@ -290,13 +218,13 @@ mod tests {
         assert_eq!(fs::read_to_string(&playlist)?, "");
 
         let edited = "[colors]\ntext = '#C0C0C0'\n";
-        let tracks = [PathBuf::from("/audio/track.wav")];
+        let tracks = "/audio/track.wav\n";
         fs::write(&config, edited)?;
-        save_playlist(&playlist, &tracks)?;
+        atomic_write(&playlist, tracks.as_bytes())?;
         initialize_file(&config, CONFIG_TEMPLATE.as_bytes())?;
         initialize_file(&playlist, b"")?;
         assert_eq!(fs::read_to_string(&config)?, edited);
-        assert_eq!(load_playlist(&playlist)?, tracks);
+        assert_eq!(fs::read_to_string(&playlist)?, tracks);
         Ok(())
     }
 
@@ -308,7 +236,7 @@ mod tests {
         fs::write(&track, b"original")?;
         let stamp = Stamp::read(&track)?;
         let result = Analysis {
-            waveform: [[42, 84]; crate::analysis::BUCKETS],
+            waveform: [42; crate::analysis::BUCKETS],
             duration: Duration::from_secs(3),
             lufs: Some(-20.0),
             dbtp: Some(-3.0),
