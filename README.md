@@ -48,7 +48,7 @@ Barflarf runs on Android 8 (API 26) or newer. Tap **+** to pick one or more audi
 
 The Android interface defaults to 1.5× on top of the device’s display-density scale. To change it, edit `Metrics.android-ui-scale` in [`ui/player.slint`](ui/player.slint) and rebuild the APK. Waveform bar and gap sizes follow that scale and are rounded to whole physical pixels. Linux waveform bars and gaps remain three physical pixels wide.
 
-The picker needs a provider that exposes a seekable document. Tracks with retained read access are restored after relaunch; a track without a persistent grant is available for the current session only. Android Auto and lock-screen media controls are not implemented.
+The picker needs a provider that exposes a seekable document. Tracks with retained read access are restored after relaunch; a track without a persistent grant is available for the current session only.
 
 To build a debug APK, install a JDK and the Rust target (`rustup target add aarch64-linux-android`). Place Google's [Android command-line tools](https://developer.android.com/studio#command-line-tools-only) under `~/.local/share/android-sdk/cmdline-tools/latest` (or set `ANDROID_HOME` to use another SDK directory). From the checkout, run:
 
@@ -56,7 +56,7 @@ To build a debug APK, install a JDK and the Rust target (`rustup target add aarc
 ./task_build_apk.sh
 ```
 
-The script prompts for SDK licenses if needed and builds `target/debug/apk/barflarf.apk`, including the Java document-picker bridge. Use the script rather than `cargo apk build` directly. To install it on a USB-connected phone with USB debugging enabled, run `./task_install_apk_on_device.sh`.
+The script prompts for SDK licenses if needed and builds `target/debug/apk/barflarf.apk`, including the Java document picker and Android Auto media service. Use the script rather than `cargo apk build` directly. To install it on a USB-connected phone with USB debugging enabled, run `./task_install_apk_on_device.sh`.
 
 On x86_64 Linux, run `./task_start_android_emulator.sh` to set up and start the API 35 `barflarf-test` virtual device. After the emulator boots, run `./task_install_apk_on_emulator.sh` in a second terminal to build and install the x86_64 APK, then open **Barflarf** in the app drawer.
 
@@ -67,6 +67,12 @@ rustup target add aarch64-linux-android
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang"
 cargo build --locked --lib --target aarch64-linux-android
 ```
+
+### Android Auto
+
+Add tracks in Barflarf on your phone first. Connect to Android Auto, then open **Barflarf → Playlist** on the head unit. The car can browse tracks for which Barflarf retained read access. Playback continues when the phone UI is closed, and the phone and car control the same player. Android Auto can play, pause, skip, and seek where the host exposes that control. Voice playback matches the displayed filename, not artist or album tags.
+
+For a sideloaded debug APK, enable **Unknown sources** in [Android Auto developer settings](https://developer.android.com/training/cars/testing#allow-unknown-sources) if Barflarf doesn't appear. To test with Google's [Desktop Head Unit](https://developer.android.com/training/cars/testing/dhu), add two tracks, close the phone activity, and launch Barflarf from the head unit. Check browsing, play/pause, skipping, seeking, and switching between phone and car controls without restarting playback. This is Android Auto projection from the phone, not a standalone Android Automotive OS app.
 
 ## Storage
 

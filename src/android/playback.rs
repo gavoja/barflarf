@@ -1,559 +1,818 @@
 use std::{
-    cell::RefCell,
     fs,
-    io::Seek,
+    io::{Seek, SeekFrom},
     path::{Path, PathBuf},
-    rc::Rc,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, ensure};
-use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel, Weak};
+use jni::jni_str;
+use rodio::Source;
 
-use super::{Platform, Track, save_playlist};
+use super::{Document, Platform, Track, load_playlist, save_playlist};
 use crate::{
-    PlayerWindow, PlaylistRow,
     analysis::{self, Analysis, AnalysisProgress},
     audio::{self, Audio, TrackDecoder},
     storage::{self, Config, Stamp},
 };
 
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+const OUTPUT_STALL_TIMEOUT: Duration = Duration::from_secs(2);
 const PREVIOUS_INTERVAL: Duration = Duration::from_millis(200);
 const ANALYSIS_UPDATE_INTERVAL: Duration = Duration::from_millis(300);
 
-type Tracks = Rc<RefCell<Vec<Track>>>;
-type Rows = Rc<VecModel<PlaylistRow>>;
-type Controller = Rc<RefCell<Player>>;
+pub(super) enum Command {
+    Play(Option<u64>),
+    Search(String),
+    Toggle(Option<u64>),
+    Pause,
+    Stop,
+    Next,
+    Previous,
+    Seek(Duration),
+    Add(Vec<Document>),
+    Remove(u64),
+}
+
+enum Event {
+    Command(Command),
+    Documents(Vec<(Document, String)>, bool, bool),
+    Progress(u64, AnalysisProgress),
+    Prepared(u64, Box<Result<Prepared>>),
+    OutputError(u64, rodio::cpal::StreamError),
+    Shutdown,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Snapshot {
+    pub tracks: Arc<Vec<Track>>,
+    pub current: Option<u64>,
+    pub pending: Option<u64>,
+    pub position: Duration,
+    pub waveform: Arc<Vec<f32>>,
+    pub status: String,
+}
+
+impl Snapshot {
+    pub fn track(&self, id: u64) -> Option<&Track> {
+        self.tracks.iter().find(|track| track.id == id)
+    }
+}
+
+pub(super) struct Engine {
+    events: mpsc::Sender<Event>,
+    snapshot: Arc<Mutex<Arc<Snapshot>>>,
+}
+
+impl Engine {
+    pub fn start(platform: Platform) -> Result<Self> {
+        let files = platform.directory(jni_str!("filesPath"))?;
+        let playlist = files.join("playlist.m3u8");
+        let config = files.join("config.toml");
+        let cache = platform.directory(jni_str!("cachePath"))?.join("analysis");
+        storage::initialize_file(&playlist, b"")?;
+        storage::initialize_file(&config, storage::CONFIG_TEMPLATE.as_bytes())?;
+        fs::create_dir_all(&cache)?;
+
+        let (events, inbox) = mpsc::channel();
+        let (jobs, work) = mpsc::channel();
+        let (documents, scan) = mpsc::channel();
+        let active = Arc::new(AtomicU64::new(0));
+        let snapshot: Arc<Mutex<Arc<Snapshot>>> = Arc::default();
+        let analysis = AnalysisWorker {
+            platform: platform.clone(),
+            cache,
+            active: active.clone(),
+            events: events.clone(),
+        };
+        std::thread::spawn(move || analysis.run(work));
+        let results = events.clone();
+        let resolver = platform.clone();
+        std::thread::spawn(move || scan_documents(&resolver, scan, results));
+        let mut state = Snapshot::default();
+        let restoring = match load_playlist(&playlist) {
+            Ok(restored) => {
+                documents.send((restored, true))?;
+                true
+            }
+            Err(_) => {
+                state.status = "Could not read the playlist".into();
+                false
+            }
+        };
+        let shared = snapshot.clone();
+        let output_events = events.clone();
+        std::thread::spawn(move || {
+            Player {
+                state,
+                platform,
+                playlist,
+                config,
+                documents,
+                jobs,
+                active,
+                token: 0,
+                // A stale browser ID must not select a different row after service restart.
+                last_id: SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos() as u64
+                    & (i64::MAX as u64 >> 1),
+                duration: Duration::ZERO,
+                gain: None,
+                output_start: Duration::ZERO,
+                last_progress: (Instant::now(), Duration::ZERO),
+                output_events,
+                pending: None,
+                foreground: false,
+                playing: false,
+                failed: false,
+                previous: None,
+                restoring,
+                deferred: None,
+                audio: Audio::default(),
+            }
+            .run(inbox, &shared);
+        });
+        Ok(Self { events, snapshot })
+    }
+
+    pub fn send(&self, command: Command) -> bool {
+        self.events.send(Event::Command(command)).is_ok()
+    }
+
+    pub fn snapshot(&self) -> Arc<Snapshot> {
+        self.snapshot.lock().unwrap().clone()
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        let _ = self.events.send(Event::Shutdown);
+    }
+}
+
+fn scan_documents(
+    platform: &Platform,
+    scan: mpsc::Receiver<(Vec<Document>, bool)>,
+    events: mpsc::Sender<Event>,
+) {
+    for (documents, restoring) in scan {
+        let mut tracks = Vec::new();
+        let mut errors = false;
+        for document in documents {
+            let name = platform
+                .name(&document.uri)
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| "Audio document".into());
+            let probe = (|| -> Result<()> {
+                let mut file = platform.open(&document.uri)?;
+                ensure!(file.seek(SeekFrom::End(0))? > 0, "Empty document");
+                file.rewind()?;
+                Ok(())
+            })();
+            if probe.is_err() {
+                errors = true;
+                if !restoring {
+                    continue;
+                }
+            }
+            tracks.push((document, name));
+        }
+        if events
+            .send(Event::Documents(tracks, restoring, errors))
+            .is_err()
+        {
+            break;
+        }
+    }
+}
 
 struct Job {
     token: u64,
-    uri: String,
-    name: String,
+    track: Track,
+    seek: Option<Duration>,
 }
 
 struct Prepared {
-    data: Analysis,
+    data: Option<Analysis>,
     source: TrackDecoder,
 }
 
-enum WorkerUpdate {
-    Progress(AnalysisProgress),
-    Finished(Box<Result<Prepared>>),
+struct AnalysisWorker {
+    platform: Platform,
+    cache: PathBuf,
+    active: Arc<AtomicU64>,
+    events: mpsc::Sender<Event>,
 }
 
-fn prepare(
-    platform: &Platform,
-    cache: &Path,
-    job: &Job,
-    progress: &mut impl FnMut(AnalysisProgress) -> Result<()>,
-) -> Result<Prepared> {
-    let mut file = platform
-        .open(&job.uri)
-        .context("Cannot open audio document")?;
-    let key = job.uri.as_bytes();
-    let name = Path::new(&job.name);
-    let extension = name.extension().and_then(|ext| ext.to_str());
-    // Retry once if the provider updates the file's metadata while opening or reading it.
-    for _ in 0..2 {
-        file.rewind()
-            .context("Audio document does not support seeking")?;
-        let stamp = Stamp::from(file.metadata()?);
-        let (data, cache_miss) = match storage::load_analysis(cache, key, stamp) {
-            Some(data) => (data, false),
-            None => {
-                // Cloned descriptors share an offset; analysis finishes before playback.
-                let mut scratch = tempfile::tempfile_in(cache)?;
-                let data = analysis::analyze_with_progress(
-                    Box::new(file.try_clone()?),
-                    extension,
-                    &mut scratch,
-                    &mut *progress,
-                )
-                .context("Cannot analyze audio document")?;
-                (data, true)
+impl AnalysisWorker {
+    fn run(self, work: mpsc::Receiver<Job>) {
+        for job in work {
+            let active = || self.active.load(Ordering::Relaxed) == job.token;
+            if !active() {
+                continue;
             }
-        };
-        if Stamp::from(file.metadata()?) != stamp {
-            continue;
+            let mut last_update = None;
+            let result = if let Some(position) = job.seek {
+                self.prepare_seek(&job.track, position)
+            } else {
+                self.prepare(&job.track, &mut |progress| {
+                    ensure!(active(), "Audio preparation canceled");
+                    let now = Instant::now();
+                    if last_update.is_none_or(|last| now - last >= ANALYSIS_UPDATE_INTERVAL) {
+                        last_update = Some(now);
+                        self.events.send(Event::Progress(job.token, progress))?;
+                    }
+                    Ok(())
+                })
+            };
+            if active()
+                && self
+                    .events
+                    .send(Event::Prepared(job.token, Box::new(result)))
+                    .is_err()
+            {
+                break;
+            }
         }
-        if cache_miss && let Err(error) = storage::save_analysis(cache, key, stamp, &data) {
-            eprintln!("Barflarf: could not cache analysis: {error:#}");
-        }
-        file.rewind()?;
-        let source = audio::decode(file, name).context("Cannot decode audio document")?;
-        return Ok(Prepared { data, source });
     }
-    anyhow::bail!("Track changed during analysis; try again")
+
+    fn prepare_seek(&self, track: &Track, position: Duration) -> Result<Prepared> {
+        let file = self.platform.open(&track.document.uri)?;
+        let mut source = audio::decode(file, Path::new(&track.name))?;
+        if !position.is_zero() {
+            source
+                .try_seek(position)
+                .map_err(|error| anyhow::anyhow!("Cannot seek audio document: {error}"))?;
+        }
+        Ok(Prepared { data: None, source })
+    }
+
+    fn prepare(
+        &self,
+        track: &Track,
+        progress: &mut impl FnMut(AnalysisProgress) -> Result<()>,
+    ) -> Result<Prepared> {
+        let mut file = self
+            .platform
+            .open(&track.document.uri)
+            .context("Cannot open audio document")?;
+        let key = track.document.uri.as_bytes();
+        let name = Path::new(&track.name);
+        let extension = name.extension().and_then(|ext| ext.to_str());
+        // Retry once if the provider updates the file's metadata while opening or reading it.
+        for _ in 0..2 {
+            file.rewind()
+                .context("Audio document does not support seeking")?;
+            let stamp = Stamp::from(file.metadata()?);
+            let (data, cache_miss) = match storage::load_analysis(&self.cache, key, stamp) {
+                Some(data) => (data, false),
+                None => {
+                    // Cloned descriptors share an offset; analysis finishes before playback.
+                    let mut scratch = tempfile::tempfile_in(&self.cache)?;
+                    let data = analysis::analyze_with_progress(
+                        Box::new(file.try_clone()?),
+                        extension,
+                        &mut scratch,
+                        &mut *progress,
+                    )
+                    .context("Cannot analyze audio document")?;
+                    (data, true)
+                }
+            };
+            if Stamp::from(file.metadata()?) != stamp {
+                continue;
+            }
+            if cache_miss && let Err(error) = storage::save_analysis(&self.cache, key, stamp, &data)
+            {
+                eprintln!("Barflarf: could not cache analysis: {error:#}");
+            }
+            file.rewind()?;
+            let source = audio::decode(file, name).context("Cannot decode audio document")?;
+            return Ok(Prepared {
+                data: Some(data),
+                source,
+            });
+        }
+        anyhow::bail!("Track changed during analysis; try again")
+    }
 }
 
 struct Player {
-    ui: Weak<PlayerWindow>,
-    tracks: Tracks,
-    rows: Rows,
+    state: Snapshot,
+    platform: Platform,
     playlist: PathBuf,
     config: PathBuf,
+    documents: mpsc::Sender<(Vec<Document>, bool)>,
     jobs: mpsc::Sender<Job>,
-    active_job: Arc<AtomicU64>,
-    next_token: u64,
-    pending: Option<(usize, u64)>,
-    current: Option<usize>,
+    active: Arc<AtomicU64>,
+    token: u64,
+    last_id: u64,
+    pending: Option<u64>,
     duration: Duration,
+    gain: Option<f32>,
+    output_start: Duration,
+    last_progress: (Instant, Duration),
+    output_events: mpsc::Sender<Event>,
     audio: Audio,
+    foreground: bool,
     playing: bool,
-    progress_timer: Timer,
-    previous_timer: Timer,
+    failed: bool,
+    previous: Option<Instant>,
+    restoring: bool,
+    deferred: Option<Command>,
 }
 
 impl Player {
-    fn status(&self, message: impl Into<slint::SharedString>) {
-        if let Some(ui) = self.ui.upgrade() {
-            ui.set_status(message.into());
+    fn run(mut self, inbox: mpsc::Receiver<Event>, shared: &Mutex<Arc<Snapshot>>) {
+        self.publish(shared);
+        self.publish_session();
+        loop {
+            let event = if let Some(deadline) = self.previous {
+                inbox.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            } else if self.playing && self.audio.sink.is_some() {
+                inbox.recv_timeout(PROGRESS_INTERVAL)
+            } else {
+                inbox
+                    .recv()
+                    .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+            };
+            let result = match event {
+                Ok(Event::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if self.previous.is_some() {
+                        self.finish_previous(false)
+                    } else if self.audio.sink.as_ref().is_some_and(|sink| sink.empty()) {
+                        self.advance(true)
+                    } else {
+                        self.update_position();
+                        if self.last_progress.0.elapsed() >= OUTPUT_STALL_TIMEOUT {
+                            self.output_failed(anyhow::anyhow!(
+                                "Audio output stalled; press Play to retry"
+                            ));
+                            Ok(())
+                        } else {
+                            self.publish(shared);
+                            continue;
+                        }
+                    }
+                }
+                Ok(Event::Command(command)) => self.command(command),
+                Ok(Event::OutputError(token, error))
+                    if token == self.token && self.audio.sink.is_some() =>
+                {
+                    self.output_failed(
+                        anyhow::Error::new(error)
+                            .context("Audio output interrupted; press Play to retry"),
+                    );
+                    Ok(())
+                }
+                Ok(Event::Prepared(token, result)) if self.pending == Some(token) => {
+                    let resuming = self.state.pending.is_none();
+                    match self.accept(*result) {
+                        Err(error) if resuming => {
+                            self.output_failed(error);
+                            Ok(())
+                        }
+                        result => result,
+                    }
+                }
+                Ok(Event::Documents(tracks, restoring, errors)) => {
+                    self.add(tracks, restoring, errors);
+                    if restoring {
+                        self.restoring = false;
+                    }
+                    self.deferred
+                        .take()
+                        .map_or(Ok(()), |command| self.command(command))
+                }
+                Ok(Event::Progress(token, progress)) if self.pending == Some(token) => {
+                    self.state.status = match progress {
+                        AnalysisProgress::Decoding(chosen) => {
+                            let seconds = chosen.as_secs();
+                            format!(
+                                "Analyzing audio… {}:{:02} decoded",
+                                seconds / 60,
+                                seconds % 60
+                            )
+                        }
+                        AnalysisProgress::Waveform => "Building waveform…".into(),
+                    };
+                    self.publish(shared);
+                    continue;
+                }
+                _ => continue,
+            };
+            if let Err(error) = result {
+                self.stop();
+                self.error(error);
+            }
+            self.update_position();
+            self.publish(shared);
+            self.publish_session();
+        }
+        self.stop();
+    }
+
+    fn publish(&self, shared: &Mutex<Arc<Snapshot>>) {
+        *shared.lock().unwrap() = Arc::new(self.state.clone());
+    }
+
+    fn publish_session(&self) {
+        let track = self.now().and_then(|id| self.state.track(id));
+        let state = if self.pending.is_some() {
+            6
+        }
+        // STATE_BUFFERING
+        else if self.failed {
+            7
+        }
+        // STATE_ERROR
+        else if self.playing {
+            3
+        }
+        // STATE_PLAYING
+        else if self.gain.is_some() {
+            2
+        }
+        // STATE_PAUSED
+        else {
+            1
+        }; // STATE_STOPPED
+        self.platform.publish_state(
+            state,
+            track,
+            self.state.position,
+            self.neighbor(-1).is_some(),
+            self.neighbor(1).is_some(),
+            self.failed.then_some(self.state.status.as_str()),
+        );
+    }
+
+    fn now(&self) -> Option<u64> {
+        self.state.pending.or(self.state.current)
+    }
+
+    fn command(&mut self, command: Command) -> Result<()> {
+        if self.restoring {
+            match command {
+                Command::Search(_) | Command::Play(None) => {
+                    self.deferred = Some(command);
+                    return Ok(());
+                }
+                Command::Pause | Command::Stop => self.deferred = None,
+                _ => {}
+            }
+        }
+        match command {
+            Command::Play(id) => self.play(id),
+            Command::Toggle(id) => {
+                if (self.playing || self.pending.is_some()) && id.or(self.now()) == self.now() {
+                    self.pause();
+                    Ok(())
+                } else {
+                    self.play(id)
+                }
+            }
+            Command::Search(query) => {
+                let query = query.trim().to_lowercase();
+                if query.is_empty() || query == "barflarf" {
+                    self.play(None)
+                } else if let Some(id) = self
+                    .state
+                    .tracks
+                    .iter()
+                    .find(|track| {
+                        track.document.persistent && track.name.to_lowercase().contains(&query)
+                    })
+                    .map(|track| track.id)
+                {
+                    self.play(Some(id))
+                } else {
+                    // A failed search must not interrupt a track that is already playing.
+                    self.state.status = "No matching track in the playlist".into();
+                    self.failed = !self.playing && self.pending.is_none();
+                    Ok(())
+                }
+            }
+            Command::Pause => {
+                self.pause();
+                Ok(())
+            }
+            Command::Stop => {
+                self.stop();
+                Ok(())
+            }
+            Command::Next => self.advance(false),
+            Command::Previous => {
+                if self.previous.is_some() {
+                    self.finish_previous(true)
+                } else if self.gain.is_some() {
+                    if let Some(sink) = &self.audio.sink {
+                        sink.pause();
+                    }
+                    self.previous = Some(Instant::now() + PREVIOUS_INTERVAL);
+                    Ok(())
+                } else {
+                    self.finish_previous(false)
+                }
+            }
+            Command::Seek(pos) => self.seek(pos),
+            Command::Add(documents) => {
+                if self.documents.send((documents, false)).is_err() {
+                    self.state.status = "Document worker is unavailable".into();
+                }
+                Ok(())
+            }
+            Command::Remove(id) => {
+                self.remove(id);
+                Ok(())
+            }
         }
     }
 
-    fn selected(&self) -> Option<usize> {
-        let index = usize::try_from(self.ui.upgrade()?.get_selected()).ok()?;
-        (index < self.tracks.borrow().len()).then_some(index)
+    fn play(&mut self, id: Option<u64>) -> Result<()> {
+        let Some(id) = id
+            .or(self.now())
+            .or_else(|| self.state.tracks.first().map(|track| track.id))
+        else {
+            return Ok(());
+        };
+        let Some(track) = self.state.track(id).cloned() else {
+            return Ok(());
+        };
+        let was_going_back = self.previous.take().is_some();
+        if self.state.pending == Some(id) {
+            return Ok(());
+        }
+        self.failed = false;
+        self.state.status.clear();
+        if self.state.current == Some(id) && self.gain.is_some() {
+            if let Some(sink) = &self.audio.sink {
+                if was_going_back {
+                    self.last_progress.0 = Instant::now();
+                    sink.play();
+                }
+                return Ok(());
+            }
+            if self.pending.is_some() {
+                return Ok(());
+            }
+            if self.state.position >= self.duration {
+                return self.advance(true);
+            }
+            return self
+                .begin()
+                .and_then(|()| {
+                    self.playing = true;
+                    self.queue(track, Some(self.state.position))
+                })
+                .or_else(|error| {
+                    self.output_failed(error);
+                    Ok(())
+                });
+        }
+        self.begin()?;
+        self.reset_output();
+        self.state.current = None;
+        self.state.waveform = Arc::default();
+        self.duration = Duration::ZERO;
+        self.queue(track, None)?;
+        self.state.pending = Some(id);
+        self.state.status = "Opening audio…".into();
+        Ok(())
     }
 
-    fn select(&self, index: Option<usize>) {
-        if let Some(ui) = self.ui.upgrade() {
-            let index = index.filter(|&index| index < self.tracks.borrow().len());
-            ui.set_selected(index.map_or(-1, |index| index as i32));
+    fn queue(&mut self, track: Track, seek: Option<Duration>) -> Result<()> {
+        self.token = self.token.wrapping_add(1).max(1);
+        self.active.store(self.token, Ordering::Relaxed);
+        self.jobs
+            .send(Job {
+                token: self.token,
+                track,
+                seek,
+            })
+            .context("Audio worker is unavailable")?;
+        self.pending = Some(self.token);
+        Ok(())
+    }
+
+    fn accept(&mut self, result: Result<Prepared>) -> Result<()> {
+        let track_id = self.state.pending;
+        self.cancel_preparation();
+        let Prepared { data, source } = result?;
+        let gain = if let Some(data) = &data {
+            let config = fs::read_to_string(&self.config)
+                .map_or_else(|_| Config::default(), |text| Config::parse(&text));
+            audio::playback_gain(data, config.target_lufs)?
+        } else {
+            self.gain.expect("reopening a loaded track")
+        };
+        let token = self.token;
+        let events = self.output_events.clone();
+        self.audio
+            .start(source, gain, move |error| {
+                let _ = events.send(Event::OutputError(token, error));
+            })
+            .context("Cannot start audio output")?;
+        if let Some(data) = data {
+            self.state.current = track_id;
+            self.duration = data.duration;
+            if let Some(track) = Arc::make_mut(&mut self.state.tracks)
+                .iter_mut()
+                .find(|track| Some(track.id) == track_id)
+            {
+                track.duration = data.duration;
+            }
+            self.state.waveform = Arc::new(
+                data.waveform
+                    .map(|[rms, _]| analysis::decode_waveform_level(rms))
+                    .to_vec(),
+            );
+        }
+        self.gain = Some(gain);
+        self.output_start = self.state.position;
+        self.last_progress = (Instant::now(), Duration::ZERO);
+        self.playing = true;
+        Ok(())
+    }
+
+    fn begin(&mut self) -> Result<()> {
+        if !self.foreground {
+            self.platform.begin_playback()?;
+            self.foreground = true;
+        }
+        Ok(())
+    }
+
+    fn end(&mut self) {
+        if self.foreground {
+            self.foreground = false;
+            self.platform.end_playback();
         }
     }
 
     fn cancel_preparation(&mut self) {
-        self.active_job.store(0, Ordering::Relaxed);
+        self.active.store(0, Ordering::Relaxed);
+        self.state.pending = None;
         if self.pending.take().is_some() {
-            self.status("");
+            self.state.status.clear();
         }
+    }
+
+    fn reset_output(&mut self) {
+        self.cancel_preparation();
+        self.previous = None;
+        self.playing = false;
+        self.audio.stop();
+        self.gain = None;
+        self.state.position = Duration::ZERO;
     }
 
     fn stop(&mut self) {
-        self.cancel_preparation();
-        self.playing = false;
-        self.previous_timer.stop();
-        self.progress_timer.stop();
-        self.audio.stop();
-        self.progress(Duration::ZERO);
-    }
-
-    fn clear_current(&mut self) {
-        self.current = None;
-        self.duration = Duration::ZERO;
-        if let Some(ui) = self.ui.upgrade() {
-            ui.set_current(-1);
-            ui.set_rms_levels(ModelRc::default());
-        }
-    }
-
-    fn request(&mut self, index: usize) {
-        let Some((uri, name)) = self
-            .tracks
-            .borrow()
-            .get(index)
-            .map(|track| (track.document.uri.clone(), track.name.clone()))
-        else {
-            return;
-        };
-        self.stop();
-        self.clear_current();
-        self.select(Some(index));
-        self.next_token = self.next_token.wrapping_add(1).max(1);
-        let token = self.next_token;
-        self.active_job.store(token, Ordering::Relaxed);
-        if self.jobs.send(Job { token, uri, name }).is_ok() {
-            self.pending = Some((index, token));
-            self.status("Opening audio…");
-        } else {
-            self.active_job.store(0, Ordering::Relaxed);
-            self.status("Audio worker is unavailable");
-        }
-    }
-
-    fn report_analysis(&self, token: u64, progress: AnalysisProgress) {
-        if !self.pending.is_some_and(|(_, pending)| pending == token) {
-            return;
-        }
-        match progress {
-            AnalysisProgress::Decoding(chosen) => {
-                let seconds = chosen.as_secs();
-                self.status(format!(
-                    "Analyzing audio… {}:{:02} decoded",
-                    seconds / 60,
-                    seconds % 60
-                ));
-            }
-            AnalysisProgress::Waveform => self.status("Building waveform…"),
-        }
-    }
-
-    fn accept(&mut self, token: u64, result: Result<Prepared>) -> Result<()> {
-        let Some((index, _)) = self.pending.filter(|&(_, pending)| pending == token) else {
-            return Ok(());
-        };
-        self.pending = None;
-        self.active_job.store(0, Ordering::Relaxed);
-        let Prepared { data, source } = result?;
-        let config = fs::read_to_string(&self.config)
-            .map_or_else(|_| Config::default(), |text| Config::parse(&text));
-        let gain = audio::playback_gain(&data, config.target_lufs)?;
-        self.audio
-            .start(source, gain, false)
-            .context("Cannot start audio output")?;
-        self.current = Some(index);
-        self.duration = data.duration;
-        self.playing = true;
-        if let Some(ui) = self.ui.upgrade() {
-            ui.set_current(index as i32);
-            ui.set_rms_levels(ModelRc::new(VecModel::from(
-                data.waveform
-                    .map(|[rms, _]| analysis::decode_waveform_level(rms))
-                    .to_vec(),
-            )));
-        }
-        if let Some(mut row) = self.rows.row_data(index) {
-            let seconds = data.duration.as_secs();
-            row.duration = if seconds >= 3600 {
-                format!(
-                    "{}:{:02}:{:02}",
-                    seconds / 3600,
-                    seconds / 60 % 60,
-                    seconds % 60
-                )
-            } else {
-                format!("{}:{:02}", seconds / 60, seconds % 60)
-            }
-            .into();
-            self.rows.set_row_data(index, row);
-        }
-        self.status("");
-        Ok(())
-    }
-
-    fn progress(&self, pos: Duration) {
-        let Some(ui) = self.ui.upgrade() else { return };
-        ui.set_progress(if self.duration.is_zero() {
-            0.0
-        } else {
-            (pos.as_secs_f32() / self.duration.as_secs_f32()).clamp(0.0, 1.0)
-        });
-        ui.set_elapsed_seconds(pos.as_secs().min(i32::MAX as u64) as i32);
-    }
-
-    fn seek_to(&self, pos: Duration) {
-        if let Some(sink) = &self.audio.sink {
-            match sink.try_seek(pos) {
-                Ok(()) => self.progress(pos),
-                Err(error) => self.status(format!("Seek failed: {error}")),
-            }
-        }
-    }
-
-    fn play(&mut self) {
-        let index = self.selected().or(self.current).unwrap_or(0);
-        self.play_track(index);
-    }
-
-    fn play_track(&mut self, index: usize) {
-        self.previous_timer.stop();
-        if self.pending.is_some_and(|(pending, _)| pending == index) {
-            self.select(Some(index));
-            return;
-        }
-        if self.current == Some(index)
-            && let Some(sink) = &self.audio.sink
-        {
-            self.select(Some(index));
-            sink.play();
-            self.playing = true;
-        } else {
-            self.request(index);
-        }
+        self.reset_output();
+        self.failed = false;
+        self.state.status.clear();
+        self.end();
     }
 
     fn pause(&mut self) {
-        self.previous_timer.stop();
+        self.update_position();
         self.cancel_preparation();
-        if let Some(sink) = &self.audio.sink {
-            sink.pause();
-        }
+        self.previous = None;
         self.playing = false;
-        self.progress_timer.stop();
+        // Never resume an AAudio stream left behind by a focus or route change.
+        self.audio.stop();
+        self.end();
     }
 
-    fn tick(&mut self) {
-        let Some(sink) = &self.audio.sink else { return };
-        if !self.playing {
-            return;
+    fn output_failed(&mut self, error: anyhow::Error) {
+        self.pause();
+        self.error(error);
+    }
+
+    fn error(&mut self, error: anyhow::Error) {
+        eprintln!("Barflarf: {error:#}");
+        self.failed = true;
+        self.state.status = error.to_string();
+    }
+
+    fn update_position(&mut self) {
+        if let Some(sink) = &self.audio.sink {
+            let elapsed = sink.get_pos();
+            if elapsed != self.last_progress.1 {
+                self.last_progress = (Instant::now(), elapsed);
+            }
+            self.state.position = (self.output_start + elapsed).min(self.duration);
         }
-        if sink.empty() {
-            self.advance(true);
-        } else {
-            self.progress(sink.get_pos());
+    }
+
+    fn seek(&mut self, pos: Duration) -> Result<()> {
+        if self.gain.is_none() {
+            return Ok(());
         }
+        self.previous = None;
+        self.cancel_preparation();
+        self.audio.stop();
+        self.state.position = pos.min(self.duration);
+        if self.playing {
+            if self.state.position >= self.duration {
+                return self.advance(true);
+            }
+            let track = self
+                .state
+                .current
+                .and_then(|id| self.state.track(id))
+                .expect("seeking a loaded track")
+                .clone();
+            // Sink::try_seek waits on the output callback, which may have stopped.
+            // Seek the decoder on the worker before handing it to a fresh stream.
+            self.queue(track, Some(self.state.position))?;
+        }
+        Ok(())
     }
 
-    fn neighbor(&self, delta: isize) -> Option<usize> {
-        self.pending
-            .map(|(index, _)| index)
-            .or(self.current)
-            .or_else(|| self.selected())?
-            .checked_add_signed(delta)
-            .filter(|&index| index < self.tracks.borrow().len())
+    fn neighbor(&self, delta: isize) -> Option<u64> {
+        let id = self.now()?;
+        let index = self.state.tracks.iter().position(|track| track.id == id)?;
+        self.state
+            .tracks
+            .get(index.checked_add_signed(delta)?)
+            .map(|track| track.id)
     }
 
-    fn advance(&mut self, ended: bool) {
-        if let Some(index) = self.neighbor(1) {
-            self.request(index);
+    fn advance(&mut self, ended: bool) -> Result<()> {
+        if let Some(id) = self.neighbor(1) {
+            self.play(Some(id))?;
         } else if ended {
             self.stop();
         }
+        Ok(())
     }
 
-    fn finish_previous(&mut self, force_previous: bool) {
-        self.previous_timer.stop();
-        let index = self.neighbor(-1);
-        if let Some(sink) = &self.audio.sink {
-            if (force_previous || sink.get_pos() < Duration::from_secs(1))
-                && let Some(index) = index
-            {
-                self.request(index);
-            } else {
-                self.seek_to(Duration::ZERO);
-                if self.playing {
-                    sink.play();
-                }
-            }
-        } else if let Some(index) = index {
-            self.request(index);
+    fn finish_previous(&mut self, force_previous: bool) -> Result<()> {
+        self.previous = None;
+        if let Some(id) = self.neighbor(-1)
+            && (force_previous || self.state.position < Duration::from_secs(1))
+        {
+            return self.play(Some(id));
         }
+        self.seek(Duration::ZERO)
     }
 
-    fn remove(&mut self, index: usize) {
-        if index >= self.tracks.borrow().len() {
-            return;
-        }
-        let selected = self.selected();
-        if self.current == Some(index) {
-            self.stop();
-            self.clear_current();
-        } else if self.pending.is_some_and(|(pending, _)| pending == index) {
-            self.stop();
-        }
-        let shifted = |i| if i > index { i - 1 } else { i };
-        self.current = self.current.map(shifted);
-        self.pending = self.pending.map(|(i, token)| (shifted(i), token));
-        let mut tracks = self.tracks.borrow_mut();
-        tracks.remove(index);
-        self.rows.remove(index);
-        let next = selected.and_then(|selected| {
-            if selected == index {
-                tracks.len().checked_sub(1).map(|last| last.min(index))
-            } else {
-                Some(shifted(selected))
-            }
-        });
-        if let Err(error) = save_playlist(&self.playlist, &tracks) {
-            self.status(format!("Could not save playlist: {error}"));
-        }
-        drop(tracks);
-        self.select(next);
-        if let Some(ui) = self.ui.upgrade() {
-            ui.set_current(self.current.map_or(-1, |i| i as i32));
-        }
-    }
-}
-
-fn watch(controller: &Controller) {
-    let state = controller.borrow();
-    if !state.playing || state.progress_timer.running() {
-        return;
-    }
-    let weak = Rc::downgrade(controller);
-    state
-        .progress_timer
-        .start(TimerMode::Repeated, PROGRESS_INTERVAL, move || {
-            if let Some(state) = weak.upgrade() {
-                state.borrow_mut().tick();
-            }
-        });
-}
-
-pub(super) fn bind(
-    ui: &PlayerWindow,
-    platform: Platform,
-    tracks: Tracks,
-    rows: Rows,
-    playlist: PathBuf,
-    config: PathBuf,
-    cache: PathBuf,
-) -> Result<()> {
-    fs::create_dir_all(&cache)?;
-    let (jobs, work) = mpsc::channel::<Job>();
-    let (results, done) = mpsc::channel();
-    let active_job = Arc::new(AtomicU64::new(0));
-    let worker_job = active_job.clone();
-    let weak = ui.as_weak();
-    std::thread::spawn(move || {
-        for job in work {
-            let active = || worker_job.load(Ordering::Relaxed) == job.token;
-            if !active() {
-                continue;
-            }
-            let notify = |update| -> Result<()> {
-                results.send((job.token, update))?;
-                weak.upgrade_in_event_loop(|ui| ui.invoke_analysis_ready())?;
-                Ok(())
-            };
-            let mut last_update = None;
-            let result = prepare(&platform, &cache, &job, &mut |progress| {
-                ensure!(active(), "Audio preparation canceled");
-                let now = Instant::now();
-                if last_update.is_none_or(|last| now - last >= ANALYSIS_UPDATE_INTERVAL) {
-                    last_update = Some(now);
-                    notify(WorkerUpdate::Progress(progress))?;
-                }
-                Ok(())
+    fn add(&mut self, documents: Vec<(Document, String)>, restoring: bool, errors: bool) {
+        let temporary = documents.iter().any(|(doc, _)| !doc.persistent);
+        let changed = !documents.is_empty();
+        let tracks = Arc::make_mut(&mut self.state.tracks);
+        for (document, name) in documents {
+            self.last_id += 1;
+            tracks.push(Track {
+                id: self.last_id,
+                document,
+                name,
+                duration: Duration::ZERO,
             });
-            if active() && notify(WorkerUpdate::Finished(Box::new(result))).is_err() {
-                break;
-            }
         }
-    });
-    let player = Rc::new(RefCell::new(Player {
-        ui: ui.as_weak(),
-        tracks,
-        rows,
-        playlist,
-        config,
-        jobs,
-        active_job,
-        next_token: 0,
-        pending: None,
-        current: None,
-        duration: Duration::ZERO,
-        audio: Audio::default(),
-        playing: false,
-        progress_timer: Timer::default(),
-        previous_timer: Timer::default(),
-    }));
-    ui.on_analysis_ready({
-        let player = player.clone();
-        move || {
-            while let Ok((token, update)) = done.try_recv() {
-                let mut state = player.borrow_mut();
-                match update {
-                    WorkerUpdate::Progress(progress) => state.report_analysis(token, progress),
-                    WorkerUpdate::Finished(data) => {
-                        if let Err(error) = state.accept(token, *data) {
-                            state.status(error.to_string());
-                            eprintln!("Barflarf: {error:#}");
-                        }
-                    }
-                }
-            }
-            watch(&player);
-        }
-    });
-    ui.on_select({
-        let player = player.clone();
-        move |i| player.borrow().select(usize::try_from(i).ok())
-    });
-    ui.on_activate({
-        let player = player.clone();
-        move |i| {
-            if let Ok(i) = usize::try_from(i) {
-                player.borrow_mut().play_track(i);
-                watch(&player);
-            }
-        }
-    });
-    ui.on_play({
-        let player = player.clone();
-        move || {
-            player.borrow_mut().play();
-            watch(&player);
-        }
-    });
-    ui.on_pause({
-        let player = player.clone();
-        move || player.borrow_mut().pause()
-    });
-    ui.on_stop({
-        let player = player.clone();
-        move || player.borrow_mut().stop()
-    });
-    ui.on_toggle({
-        let player = player.clone();
-        move || {
-            let mut state = player.borrow_mut();
-            let requested = state.pending.map(|(i, _)| i).or(state.current);
-            if (state.playing || state.pending.is_some())
-                && state.selected().or(state.current) == requested
-            {
-                state.pause();
+        self.state.status =
+            if !restoring && changed && save_playlist(&self.playlist, tracks).is_err() {
+                "Could not save the playlist"
+            } else if errors {
+                "Some files cannot be opened or do not support seeking"
+            } else if temporary {
+                "Some documents are available for this session only"
+            } else if tracks.is_empty() {
+                "Tap + to add audio"
             } else {
-                state.play();
+                ""
             }
-            drop(state);
-            watch(&player);
+            .into();
+        if changed {
+            self.platform.publish_catalog(tracks);
         }
-    });
-    ui.on_next({
-        let player = player.clone();
-        move || player.borrow_mut().advance(false)
-    });
-    ui.on_previous({
-        let player = player.clone();
-        move || {
-            let mut state = player.borrow_mut();
-            if state.previous_timer.running() {
-                state.finish_previous(true);
-            } else if let Some(sink) = &state.audio.sink {
-                sink.pause();
-                let weak = Rc::downgrade(&player);
-                state
-                    .previous_timer
-                    .start(TimerMode::SingleShot, PREVIOUS_INTERVAL, move || {
-                        if let Some(player) = weak.upgrade() {
-                            player.borrow_mut().finish_previous(false);
-                        }
-                    });
-            } else {
-                state.finish_previous(false);
-            }
+    }
+
+    fn remove(&mut self, id: u64) {
+        let Some(index) = self.state.tracks.iter().position(|track| track.id == id) else {
+            return;
+        };
+        if self.now() == Some(id) {
+            self.stop();
+            self.state.current = None;
+            self.state.waveform = Arc::default();
+            self.duration = Duration::ZERO;
         }
-    });
-    ui.on_seek({
-        let player = player.clone();
-        move |fraction| {
-            if fraction.is_finite() {
-                let state = player.borrow();
-                state.seek_to(state.duration.mul_f32(fraction.clamp(0.0, 1.0)));
-            }
+        let tracks = Arc::make_mut(&mut self.state.tracks);
+        tracks.remove(index);
+        if let Err(error) = save_playlist(&self.playlist, tracks) {
+            self.state.status = format!("Could not save playlist: {error}");
         }
-    });
-    ui.on_remove_track({
-        let player = player.clone();
-        move |index| {
-            if let Ok(index) = usize::try_from(index) {
-                player.borrow_mut().remove(index);
-            }
-        }
-    });
-    ui.on_remove(move || {
-        let mut state = player.borrow_mut();
-        if let Some(index) = state.selected() {
-            state.remove(index);
-        }
-    });
-    Ok(())
+        self.platform.publish_catalog(tracks);
+    }
 }

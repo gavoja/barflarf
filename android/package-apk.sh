@@ -1,20 +1,36 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# cargo-apk builds the native APK but cannot include classes.dex.
+# cargo-apk builds the native libraries but cannot declare services or include classes.dex.
 apk_dir=$(cd -- "$1" && pwd)
-java_source="$(dirname -- "${BASH_SOURCE[0]}")/BarflarfActivity.java"
+android_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 build_tools="$ANDROID_HOME/build-tools/35.0.0"
 platform="$ANDROID_HOME/platforms/android-35/android.jar"
-work="$apk_dir/java"
-mkdir -p "$work"
-# Do not leave a signed APK with a missing activity if the Java build fails.
+work=$(mktemp -d "$apk_dir/java.XXXXXXXX")
+trap 'find "$work" -depth -delete' EXIT
+# Do not leave an installable but incomplete APK if packaging fails.
 mv -- "$apk_dir/barflarf.apk" "$work/native.apk"
-javac --release 8 -Xlint:-options -classpath "$platform" -d "$work" "$java_source"
-"$build_tools/d8" --lib "$platform" --min-api 26 --output "$work" \
-    "$work/org/barflarf/prototype/BarflarfActivity.class"
-cp -- "$apk_dir/barflarf-unaligned.apk" "$work/with-java.apk"
-(cd "$work" && "$build_tools/aapt" add with-java.apk classes.dex)
+mkdir "$work/payload"
+javac --release 8 -Xlint:-options -classpath "$platform" -d "$work/classes" "$android_dir"/*.java
+"$build_tools/d8" --lib "$platform" --min-api 26 --output "$work/payload" \
+    "$work/classes/org/barflarf/prototype/"*.class
+
+manifest=$(<"$apk_dir/AndroidManifest.xml")
+closing='</application>'
+[[ "$manifest" == *"$closing"* ]]
+service=$(cat <<'XML'
+<meta-data android:name="com.google.android.gms.car.application" android:resource="@xml/automotive_app_desc" />
+<service android:name="org.barflarf.prototype.BarflarfService" android:exported="true"
+         android:foregroundServiceType="mediaPlayback">
+    <intent-filter><action android:name="android.media.browse.MediaBrowserService" /></intent-filter>
+</service>
+</application>
+XML
+)
+printf '%s\n' "${manifest/"$closing"/"$service"}" > "$work/AndroidManifest.xml"
+unzip -q "$apk_dir/barflarf-unaligned.apk" 'lib/*' -d "$work/payload"
+"$build_tools/aapt" package -I "$platform" -M "$work/AndroidManifest.xml" \
+    -S "$android_dir/res" -0 so -F "$work/with-java.apk" "$work/payload"
 "$build_tools/zipalign" -f -P 16 4 "$work/with-java.apk" "$work/aligned.apk"
 keystore="${CARGO_APK_DEV_KEYSTORE:-${ANDROID_USER_HOME:-${ANDROID_SDK_HOME:-$HOME}/.android}/debug.keystore}"
 "$build_tools/apksigner" sign --ks "$keystore" \

@@ -1,25 +1,25 @@
 use std::{
-    cell::RefCell,
     fs::{self, File},
-    io::{Seek, SeekFrom},
     os::fd::FromRawFd,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{Arc, mpsc},
+    sync::Arc,
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use jni::{
     JavaVM, jni_sig, jni_str,
     objects::{JObject, JObjectArray, JString},
     refs::Global,
 };
-use slint::{Color, ComponentHandle, ModelRc, Timer, TimerMode, VecModel, android::AndroidApp};
+use slint::{Color, ComponentHandle, Timer, TimerMode, android::AndroidApp};
 
-use crate::{Metrics, PlayerWindow, PlaylistRow, bind_waveform, storage};
+use crate::{Metrics, PlayerWindow, bind_waveform, storage};
 
+mod media;
 mod playback;
+mod view;
 
 #[derive(Clone)]
 struct Platform(Arc<Global<JObject<'static>>>);
@@ -98,12 +98,12 @@ impl Platform {
         })
     }
 
-    fn cache_path(&self) -> Result<PathBuf> {
+    fn directory(&self, method: &jni::strings::JNIStr) -> Result<PathBuf> {
         JavaVM::singleton()?.attach_current_thread(|env| {
             let path = env
                 .call_method(
                     self.0.as_ref(),
-                    jni_str!("cachePath"),
+                    method,
                     jni_sig!("()Ljava/lang/String;"),
                     &[],
                 )?
@@ -130,14 +130,18 @@ impl Platform {
     }
 }
 
+#[derive(Clone)]
 struct Document {
     uri: String,
     persistent: bool,
 }
 
+#[derive(Clone)]
 struct Track {
+    id: u64,
     document: Document,
     name: String,
+    duration: Duration,
 }
 
 fn load_playlist(path: &Path) -> Result<Vec<Document>> {
@@ -169,13 +173,9 @@ fn save_playlist(path: &Path, tracks: &[Track]) -> Result<()> {
 
 pub(super) fn run(app: AndroidApp) -> Result<()> {
     let platform = Platform::new(&app)?;
-    let files = app.internal_data_path().context("No app data directory")?;
-    let path = files.join("playlist.m3u8");
-    let config = files.join("config.toml");
-    let cache = platform.cache_path()?.join("analysis");
-    storage::initialize_file(&path, b"")?;
-    storage::initialize_file(&config, storage::CONFIG_TEMPLATE.as_bytes())?;
-    let restored = load_playlist(&path);
+    let config = platform
+        .directory(jni_str!("filesPath"))?
+        .join("config.toml");
     slint::android::init(app)?;
     let ui = PlayerWindow::new()?;
     ui.global::<Metrics>().set_is_android(true);
@@ -195,95 +195,7 @@ pub(super) fn run(app: AndroidApp) -> Result<()> {
         }
     }
 
-    let tracks = Rc::new(RefCell::new(Vec::<Track>::new()));
-    let rows = Rc::new(VecModel::default());
-    ui.set_tracks(ModelRc::from(rows.clone()));
-    playback::bind(
-        &ui,
-        platform.clone(),
-        tracks.clone(),
-        rows.clone(),
-        path.clone(),
-        config,
-        cache,
-    )?;
-
-    let (jobs, work) = mpsc::channel::<(Vec<Document>, bool)>();
-    let (results, done) = mpsc::channel();
-    let weak = ui.as_weak();
-    let worker_platform = platform.clone();
-    std::thread::spawn(move || {
-        for (documents, restoring) in work {
-            let mut tracks = Vec::new();
-            let mut errors = 0;
-            for document in documents {
-                let name = worker_platform
-                    .name(&document.uri)
-                    .ok()
-                    .flatten()
-                    .unwrap_or_else(|| "Audio document".into());
-                let probe = (|| -> Result<()> {
-                    let mut file = worker_platform.open(&document.uri)?;
-                    ensure!(file.seek(SeekFrom::End(0))? > 0, "Empty document");
-                    file.rewind()?;
-                    Ok(())
-                })();
-                if probe.is_err() {
-                    errors += 1;
-                    if !restoring {
-                        continue;
-                    }
-                }
-                tracks.push(Track { document, name });
-            }
-            if results.send((tracks, restoring, errors)).is_err()
-                || weak
-                    .upgrade_in_event_loop(|ui| ui.invoke_picker_ready())
-                    .is_err()
-            {
-                break;
-            }
-        }
-    });
-    if let Ok(documents) = restored {
-        if !documents.is_empty() {
-            jobs.send((documents, true))?;
-        }
-    } else {
-        ui.set_status("Could not read the playlist".into());
-    }
-    ui.on_picker_ready({
-        let weak = ui.as_weak();
-        move || {
-            let Some(ui) = weak.upgrade() else { return };
-            while let Ok((added, restoring, errors)) = done.try_recv() {
-                let mut tracks = tracks.borrow_mut();
-                let start = tracks.len();
-                let count = added.len();
-                let temporary = added.iter().any(|track| !track.document.persistent);
-                for track in added {
-                    rows.push(PlaylistRow {
-                        title: track.name.as_str().into(),
-                        duration: "".into(),
-                    });
-                    tracks.push(track);
-                }
-                if count != 0 && ui.get_selected() < 0 {
-                    ui.set_selected(start as i32);
-                }
-                let status = if !restoring && count != 0 && save_playlist(&path, &tracks).is_err() {
-                    "Could not save the playlist"
-                } else if errors != 0 {
-                    "Some files cannot be opened or do not support seeking"
-                } else if temporary {
-                    "Some documents are available for this session only"
-                } else {
-                    ""
-                };
-                ui.set_status(status.into());
-            }
-        }
-    });
+    let _updates = view::bind(&ui);
 
     let picker_timer = Rc::new(Timer::default());
     ui.on_add({
@@ -300,7 +212,6 @@ pub(super) fn run(app: AndroidApp) -> Result<()> {
             }
             let weak = weak.clone();
             let platform = platform.clone();
-            let jobs = jobs.clone();
             let stop = Rc::downgrade(&timer);
             timer.start(TimerMode::Repeated, Duration::from_millis(100), move || {
                 let picked = platform.take_picked();
@@ -313,8 +224,8 @@ pub(super) fn run(app: AndroidApp) -> Result<()> {
                 let Some(ui) = weak.upgrade() else { return };
                 match picked {
                     Ok(Some(documents)) if !documents.is_empty() => {
-                        if jobs.send((documents, false)).is_err() {
-                            ui.set_status("Could not open the selected documents".into());
+                        if !media::send(playback::Command::Add(documents)) {
+                            ui.set_status("Audio service is unavailable".into());
                         }
                     }
                     Err(error) => ui.set_status(error.to_string().into()),

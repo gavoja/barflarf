@@ -2,13 +2,14 @@ package org.barflarf.prototype;
 
 import android.app.NativeActivity;
 import android.content.ClipData;
+import android.content.ComponentName;
 import android.content.Intent;
-import android.database.Cursor;
+import android.content.ServiceConnection;
 import android.net.Uri;
-import android.os.ParcelFileDescriptor;
-import android.provider.OpenableColumns;
+import android.os.Bundle;
+import android.os.IBinder;
+import android.service.media.MediaBrowserService;
 import android.util.Log;
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -16,6 +17,22 @@ public final class BarflarfActivity extends NativeActivity {
     private static final int PICK_AUDIO = 1;
     private final AtomicReference<String[]> picked = new AtomicReference<>();
     private boolean picking;
+    private boolean bound;
+    private final ServiceConnection playback = new ServiceConnection() {
+        @Override public void onServiceConnected(ComponentName name, IBinder binder) {}
+        @Override public void onServiceDisconnected(ComponentName name) {}
+    };
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        bound = bindService(new Intent(this, BarflarfService.class)
+                .setAction(MediaBrowserService.SERVICE_INTERFACE), playback, BIND_AUTO_CREATE);
+    }
+
+    @Override protected void onDestroy() {
+        if (bound) unbindService(playback);
+        super.onDestroy();
+    }
 
     public void pickAudio() {
         runOnUiThread(() -> {
@@ -75,25 +92,7 @@ public final class BarflarfActivity extends NativeActivity {
         return picked.getAndSet(null);
     }
 
-    public String documentName(String reference) {
-        try (Cursor cursor = getContentResolver().query(Uri.parse(reference),
-                new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
-            if (cursor != null && cursor.moveToFirst()) return cursor.getString(0);
-        } catch (RuntimeException error) {
-            Log.w("Barflarf", "Could not read the document name", error);
-        }
-        return null;
-    }
-
-    public String cachePath() {
-        return getCacheDir().getAbsolutePath();
-    }
-
-    public int openAudio(String reference) throws IOException {
-        try (ParcelFileDescriptor descriptor = getContentResolver()
-                .openFileDescriptor(Uri.parse(reference), "r")) {
-            if (descriptor == null) throw new IOException("No document descriptor returned");
-            return descriptor.detachFd();
-        }
+    public String filesPath() {
+        return getFilesDir().getAbsolutePath();
     }
 }

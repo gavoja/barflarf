@@ -44,6 +44,18 @@ package = "org.barflarf.prototype"
 build_targets = ["aarch64-linux-android"]
 resources = "android/res"
 
+[[package.metadata.android.uses_permission]]
+name = "android.permission.FOREGROUND_SERVICE"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
+
+[[package.metadata.android.queries.package]]
+name = "com.google.android.projection.gearhead"
+
+[[package.metadata.android.queries.package]]
+name = "com.google.android.googlequicksearchbox"
+
 [package.metadata.android.application]
 label = "Barflarf"
 icon = "@drawable/barflarf"

@@ -10,7 +10,7 @@
 | [`src/desktop.rs`](src/desktop.rs) | Linux entry point, Slint bindings, playlist and transport state, analysis worker, and live config reload. |
 | [`src/audio.rs`](src/audio.rs) | Shared Rodio output, sink lifecycle, and decoder setup. |
 | [`src/storage.rs`](src/storage.rs) | Linux directory resolution and playlist storage, shared TOML parsing, cache validation, and atomic writes. |
-| [`src/android.rs`](src/android.rs), [`src/android/playback.rs`](src/android/playback.rs) | Document access, app-private playlist, and Android transport. The activity and APK packaging bridge live in [`android/`](android/). |
+| [`src/android.rs`](src/android.rs), [`src/android/`](src/android/) | Phone UI and picker bindings, JNI media bridge, and service-owned Android playback and playlist. [`android/`](android/) contains the Java activity, media browser service, and APK packaging. |
 | [`src/analysis.rs`](src/analysis.rs) | Stream-based Symphonia decoding, RMS and peak buckets, BS.1770 metrics via `ebur128`, and gain calculation. Keep this independent of Slint, file picking, and platform-specific paths. |
 | [`src/lib.rs`](src/lib.rs) | Shared waveform display resampling and Android entry point. [`src/main.rs`](src/main.rs) starts the Linux player. |
 | [`tests/analysis.rs`](tests/analysis.rs) | Waveform format and normalization tests. Desktop modules also contain unit tests and the FFmpeg-backed codec/seek test. |
@@ -26,7 +26,7 @@
 ## Platform boundaries
 
 - **Linux** is the supported player. The pinned Slint development revision uses Winit 0.31 for native Wayland and X11 file drops; switch to a released Slint version once it includes this backend. The file picker uses the separate XDG FileChooser portal. Keep software rendering unless a task explicitly calls for changing it.
-- **Android** uses a NativeActivity APK (API 26+) with the system document picker, retained URI permissions, and local Rodio/AAudio playback. Verify picker permissions, reopening after relaunch, and seeking on a real device when changing document access. `content://` references are URIs, not filesystem paths. Android Auto and lock-screen media controls are not implemented.
+- **Android** uses a NativeActivity APK (API 26+) with the system document picker, retained URI permissions, and local Rodio/AAudio playback. Verify picker permissions, reopening after relaunch, and seeking on a real device when changing document access. `content://` references are URIs, not filesystem paths. Android Auto projects the persisted playlist through the same media session as phone playback; Android Automotive OS is not a target. Verify Android Auto discovery and transport with the Desktop Head Unit or a parked vehicle.
 - **Windows** is not wired up or verified. The non-Linux executable entry point is a stub. A port needs a native window and picker setup, Windows-compatible file identity and playlist paths, and playback/drop/persistence verification on Windows.
 
 ## Build and validate

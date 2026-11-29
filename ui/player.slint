@@ -243,6 +243,8 @@ export component PlayerWindow inherits Window {
                             }
                             Text {
                                 text: track.duration;
+                                // Reserve the full monospace label even when a row's duration arrives after layout.
+                                width: self.text == "" ? 0px : ceil(self.text.character-count * self.font-size / 1px * 0.6) * 1px + 1phx;
                                 horizontal-alignment: right;
                                 vertical-alignment: center;
                                 color: row-ink;

@@ -28,6 +28,33 @@ pub fn decode(file: File, path: &Path) -> Result<TrackDecoder> {
     Ok(builder.build()?)
 }
 
+#[cfg(target_os = "linux")]
+fn open_output() -> Result<OutputStream> {
+    Ok(OutputStreamBuilder::open_default_stream()?)
+}
+
+#[cfg(target_os = "android")]
+fn open_output(
+    on_error: impl FnMut(rodio::cpal::StreamError) + Send + 'static,
+) -> Result<OutputStream> {
+    use anyhow::Context;
+    use rodio::cpal::{self, traits::HostTrait};
+
+    // CPAL's AAudio configuration discovery needs android-activity's JNI context.
+    // Android Auto can start the service before any Activity exists. Open the
+    // default route directly with a standard media mix format instead.
+    let device = cpal::default_host()
+        .default_output_device()
+        .context("No default audio output")?;
+    Ok(OutputStreamBuilder::default()
+        .with_device(device)
+        .with_channels(2)
+        .with_sample_rate(48_000)
+        .with_sample_format(cpal::SampleFormat::F32)
+        .with_error_callback(on_error)
+        .open_stream()?)
+}
+
 #[derive(Default)]
 pub struct Audio {
     pub sink: Option<Sink>,
@@ -35,9 +62,30 @@ pub struct Audio {
 }
 
 impl Audio {
+    #[cfg(target_os = "linux")]
     pub fn start(&mut self, source: TrackDecoder, gain: f32, paused: bool) -> Result<()> {
+        self.start_sink(source, gain, paused, open_output)
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn start(
+        &mut self,
+        source: TrackDecoder,
+        gain: f32,
+        on_error: impl FnMut(rodio::cpal::StreamError) + Send + 'static,
+    ) -> Result<()> {
+        self.start_sink(source, gain, false, || open_output(on_error))
+    }
+
+    fn start_sink(
+        &mut self,
+        source: TrackDecoder,
+        gain: f32,
+        paused: bool,
+        open: impl FnOnce() -> Result<OutputStream>,
+    ) -> Result<()> {
         if self.stream.is_none() {
-            let mut stream = OutputStreamBuilder::open_default_stream()?;
+            let mut stream = open()?;
             stream.log_on_drop(false);
             self.stream = Some(stream);
         }
