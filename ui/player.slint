@@ -4,7 +4,7 @@ import "fonts/JetBrainsMono-Regular.ttf";
 export global Metrics {
     in property <bool> is-android: false;
     // Change this multiplier and rebuild the APK. 1 uses display density alone.
-    private property <float> android-ui-scale: 1.5;
+    private property <float> android-ui-scale: 1.125;
     private property <float> ui-scale: is-android ? android-ui-scale : 1;
     out property <length> window-padding: 4px * ui-scale;
     out property <length> section-gap: 8px * ui-scale;
@@ -14,7 +14,8 @@ export global Metrics {
     out property <length> elapsed-font-size: 14px * ui-scale;
     out property <length> waveform-height: 92px * ui-scale;
     out property <length> waveform-inset: 8px * ui-scale;
-    // Width, gap, and radius are measured in physical pixels.
+    // The base dimensions are physical on desktop and scaled logical on Android.
+    out property <length> android-waveform-unit: 1px * android-ui-scale;
     out property <int> waveform-bar-width: 3;
     out property <int> waveform-bar-gap: 3;
     out property <float> waveform-bar-radius: 1;
@@ -23,6 +24,7 @@ export global Metrics {
     out property <length> playlist-font-size: 14px * ui-scale;
     out property <length> playlist-drag-threshold: 5px * ui-scale;
     out property <length> playlist-swipe-threshold: 48px * ui-scale;
+    out property <length> playlist-tap-slop: 8px;
     out property <length> playlist-scroll-edge: 12px * ui-scale;
     out property <length> playlist-scroll-step: 6px * ui-scale;
     out property <length> playlist-insertion-line-thickness: 3px * ui-scale;
@@ -179,8 +181,13 @@ export component PlayerWindow inherits Window {
             wave := Rectangle {
                 height: Metrics.waveform-height;
                 property <length> pixel: 1phx;
-                property <length> bar-width: Metrics.waveform-bar-width * self.pixel;
-                property <length> bar-gap: Metrics.waveform-bar-gap * self.pixel;
+                property <length> bar-unit: Metrics.is-android ? Metrics.android-waveform-unit : self.pixel;
+                pure function snap-bar-size(units: float) -> length {
+                    return max(self.pixel, round(units * self.bar-unit / self.pixel) * self.pixel);
+                }
+                property <length> bar-width: self.snap-bar-size(Metrics.waveform-bar-width);
+                property <length> bar-gap: self.snap-bar-size(Metrics.waveform-bar-gap);
+                property <length> min-bar-height: self.snap-bar-size(2);
                 property <length> pitch: self.bar-width + self.bar-gap;
                 property <length> plot-area-width: max(0px, self.width - 2 * Metrics.waveform-inset);
                 property <int> count: root.rms-levels.length == 0 ? 0 : floor((self.plot-area-width + self.bar-gap) / self.pitch);
@@ -190,8 +197,8 @@ export component PlayerWindow inherits Window {
                     x: wave.plot-start + i * wave.pitch;
                     y: (wave.height - self.height) / 2;
                     width: wave.bar-width;
-                    height: max(2 * wave.pixel, level * wave.height);
-                    border-radius: min(Metrics.waveform-bar-radius * wave.pixel, min(self.width, self.height) / 2);
+                    height: max(wave.min-bar-height, level * wave.height);
+                    border-radius: min(Metrics.waveform-bar-radius * wave.bar-unit, min(self.width, self.height) / 2);
                     background: i * wave.pitch + self.width / 2 <= root.progress * wave.plot-width ? root.accent : root.ink;
                 }
                 TouchArea {
@@ -256,8 +263,26 @@ export component PlayerWindow inherits Window {
                             }
                             TouchArea {
                                 enabled: Metrics.is-android;
-                                clicked => { keys.focus(); root.select(i); }
-                                double-clicked => { root.activate(i); }
+                                property <bool> moved-past-tap-slop: false;
+                                pure function past-tap-slop() -> bool {
+                                    return max(abs(self.mouse-x - self.pressed-x), abs(self.mouse-y - self.pressed-y)) >= Metrics.playlist-tap-slop;
+                                }
+                                pointer-event(event) => {
+                                    if event.kind == PointerEventKind.down {
+                                        self.moved-past-tap-slop = false;
+                                    }
+                                }
+                                moved => {
+                                    if self.pressed && self.past-tap-slop() {
+                                        self.moved-past-tap-slop = true;
+                                    }
+                                }
+                                clicked => {
+                                    if !self.moved-past-tap-slop && !self.past-tap-slop() {
+                                        keys.focus();
+                                        root.activate(i);
+                                    }
+                                }
                             }
                         }
                     }

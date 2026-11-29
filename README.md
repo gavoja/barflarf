@@ -44,9 +44,9 @@ Use `makepkg -s` to build without installing, or `sudo pacman -R barflarf` to un
 
 ### Android player
 
-Barflarf runs on Android 8 (API 26) or newer. Tap **+** to pick one or more audio files, then select a track and tap **Play**. Picking files never starts playback. Swipe a playlist row to the right to remove it without deleting the audio file. Tap the waveform to seek. On first play, Barflarf shows analysis progress and waits for loudness and waveform measurements. Stop or Pause cancels a pending start. Later plays reuse valid cached measurements.
+Barflarf runs on Android 8 (API 26) or newer. Tap **+** to pick one or more audio files, then tap a playlist row to play it. Tapping the current row resumes playback if paused and does not restart it. Picking files never starts playback. Swipe a playlist row to the right to remove it without deleting the audio file. Tap the waveform to seek. On first play, Barflarf shows analysis progress and waits for loudness and waveform measurements. Stop or Pause cancels a pending start. Later plays reuse valid cached measurements.
 
-The Android interface defaults to 1.5× on top of the device’s display-density scale. To change it, edit `Metrics.android-ui-scale` in [`ui/player.slint`](ui/player.slint) and rebuild the APK. Waveform bars and gaps still use fixed physical pixels.
+The Android interface defaults to 1.5× on top of the device’s display-density scale. To change it, edit `Metrics.android-ui-scale` in [`ui/player.slint`](ui/player.slint) and rebuild the APK. Waveform bar and gap sizes follow that scale and are rounded to whole physical pixels. Linux waveform bars and gaps remain three physical pixels wide.
 
 The picker needs a provider that exposes a seekable document. Tracks with retained read access are restored after relaunch; a track without a persistent grant is available for the current session only. Android Auto and lock-screen media controls are not implemented.
 

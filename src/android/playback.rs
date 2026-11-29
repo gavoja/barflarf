@@ -258,18 +258,20 @@ impl Player {
     }
 
     fn play(&mut self) {
+        let index = self.selected().or(self.current).unwrap_or(0);
+        self.play_track(index);
+    }
+
+    fn play_track(&mut self, index: usize) {
         self.previous_timer.stop();
-        let index = self
-            .selected()
-            .or(self.current)
-            .or_else(|| (!self.tracks.borrow().is_empty()).then_some(0));
-        let Some(index) = index else { return };
         if self.pending.is_some_and(|(pending, _)| pending == index) {
+            self.select(Some(index));
             return;
         }
         if self.current == Some(index)
             && let Some(sink) = &self.audio.sink
         {
+            self.select(Some(index));
             sink.play();
             self.playing = true;
         } else {
@@ -469,7 +471,8 @@ pub(super) fn bind(
         let player = player.clone();
         move |i| {
             if let Ok(i) = usize::try_from(i) {
-                player.borrow_mut().request(i)
+                player.borrow_mut().play_track(i);
+                watch(&player);
             }
         }
     });
