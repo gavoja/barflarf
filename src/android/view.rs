@@ -176,6 +176,9 @@ fn render(ui: &PlayerWindow, rows: &VecModel<PlaylistRow>, last: &Snapshot, late
         }));
         ui.set_current(latest.current.and_then(index).unwrap_or(-1));
     }
+    if latest.playing != last.playing {
+        ui.set_playing(latest.playing);
+    }
     if !Arc::ptr_eq(&last.tracks, &latest.tracks) {
         // Edits delete, append, or move rows. Patch the model in place so the list keeps its scroll position.
         let mut ids: Vec<u64> = last.tracks.iter().map(|track| track.id).collect();

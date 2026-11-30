@@ -379,7 +379,14 @@ impl Player {
     fn cancel_pending_start(&mut self) {
         if self.pending_start.take().is_some() {
             self.status("");
+            self.publish_playing();
         }
+    }
+
+    /// Shows Pause on the play button while playback is intended or a start is pending.
+    fn publish_playing(&self) {
+        self.ui()
+            .set_playing(self.playing || self.pending_start.is_some());
     }
 
     fn transport_index(&self) -> Option<usize> {
@@ -389,6 +396,7 @@ impl Player {
     fn stop(&mut self) {
         self.cancel_pending_start();
         self.playing = false;
+        self.publish_playing();
         self.audio.stop();
         self.previous_timer.stop();
         self.progress_timer.stop();
@@ -422,6 +430,7 @@ impl Player {
             self.select(index);
         }
         self.pending_start = Some((index, stamp));
+        self.publish_playing();
         self.status("Analyzing loudness before playback…");
         self.enqueue(path, stamp);
         Ok(())
@@ -441,6 +450,7 @@ impl Player {
             .start(source, gain, self.seeking())
             .context("Cannot open audio output")?;
         self.playing = true;
+        self.publish_playing();
         self.preview = None;
         self.current = Some(index);
         if self.selection_anchor == self.cursor {
@@ -608,6 +618,7 @@ fn set_playing(state: &Controller, playing: bool) {
             player.cancel_pending_start();
         }
         player.playing = playing;
+        player.publish_playing();
     }
     sync_playback(state);
 }

@@ -62,6 +62,8 @@ pub(super) struct Snapshot {
     pub tracks: Arc<Vec<Track>>,
     pub current: Option<u64>,
     pub pending: Option<u64>,
+    /// Playback is active or waiting to start.
+    pub playing: bool,
     pub position: Duration,
     pub waveform: Arc<Vec<f32>>,
     pub status: String,
@@ -431,7 +433,10 @@ impl Player {
     }
 
     fn publish(&self, shared: &Mutex<Arc<Snapshot>>) {
-        *shared.lock().unwrap() = Arc::new(self.state.clone());
+        *shared.lock().unwrap() = Arc::new(Snapshot {
+            playing: self.playing || self.pending.is_some(),
+            ..self.state.clone()
+        });
     }
 
     fn publish_session(&self) {

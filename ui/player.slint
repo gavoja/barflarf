@@ -86,6 +86,7 @@ export component PlayerWindow inherits Window {
     private property <int> selection-start: root.selection-anchor < 0 ? root.selected : min(root.selected, root.selection-anchor);
     private property <int> selection-end: max(root.selected, root.selection-anchor);
     in property <int> current: -1;
+    in property <bool> playing;
     in property <string> status;
     callback stop();
     callback play();
@@ -163,9 +164,16 @@ export component PlayerWindow inherits Window {
             HorizontalLayout {
                 alignment: center;
                 spacing: Metrics.button-gap;
+                IconButton {
+                    icon: root.playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
+                    ink: root.ink;
+                    accent: root.accent;
+                    accessible-label: root.playing ? "Pause" : "Play";
+                    activated => {
+                        if root.playing { root.pause(); } else { root.play(); }
+                    }
+                }
                 IconButton { icon: @image-url("icons/stop.svg"); ink: root.ink; accent: root.accent; accessible-label: "Stop"; activated => { root.stop(); } }
-                IconButton { icon: @image-url("icons/play.svg"); ink: root.ink; accent: root.accent; accessible-label: "Play"; activated => { root.play(); } }
-                IconButton { icon: @image-url("icons/pause.svg"); ink: root.ink; accent: root.accent; accessible-label: "Pause"; activated => { root.pause(); } }
                 IconButton { icon: @image-url("icons/prev.svg"); ink: root.ink; accent: root.accent; accessible-label: "Previous"; activated => { root.previous(); } }
                 IconButton { icon: @image-url("icons/next.svg"); ink: root.ink; accent: root.accent; accessible-label: "Next"; activated => { root.next(); } }
                 IconButton { icon: @image-url("icons/add.svg"); ink: root.ink; accent: root.accent; accessible-label: "Add tracks"; activated => { root.add(); } }

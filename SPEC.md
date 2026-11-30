@@ -37,7 +37,7 @@ accent = "#38BDF8"
 
 ## Playback and controls
 
-- Include controls in the following order: stop, play, pause, previous, next and add (use material icons from the icons folder).
+- Include controls in the following order: play/pause, stop, previous, next and add (use material icons from the icons folder). The play/pause button shows Pause and pauses while playback is active or waiting for analysis; otherwise it shows Play and plays.
 - Stopping automatically resets the progress.
 - When current track playback ends, the next track playback should start - unless the current track is the last in the playlist.
 - The waveform is seekable; it acts as a progress bar altogether.
