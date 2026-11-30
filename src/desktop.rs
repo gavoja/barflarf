@@ -115,6 +115,8 @@ struct Player {
     pending_start: Option<(usize, Stamp)>,
     /// Idle waveform of the first playlist track, shown at launch until a track loads.
     preview: Option<Job>,
+    /// Levels last sent to the UI; an unchanged waveform is not resent, so it does not fade.
+    shown_levels: Vec<f32>,
     picker_open: bool,
 }
 
@@ -346,8 +348,12 @@ impl Player {
         }
     }
 
-    fn waveform(&self, data: Option<&Analysis>) {
+    fn waveform(&mut self, data: Option<&Analysis>) {
         let levels = data.map_or_else(Vec::new, Analysis::levels);
+        if levels == self.shown_levels {
+            return;
+        }
+        self.shown_levels.clone_from(&levels);
         self.ui()
             .set_rms_levels(ModelRc::new(VecModel::from(levels)));
     }
@@ -404,12 +410,24 @@ impl Player {
     }
 
     fn clear_current(&mut self) {
+        self.clear_current_track();
+        self.waveform(None);
+    }
+
+    /// Clears the current track but leaves its waveform on screen.
+    fn clear_current_track(&mut self) {
         self.preview = None;
         self.current = None;
         self.duration = None;
         self.ui().set_current(-1);
-        self.waveform(None);
         self.progress(Duration::ZERO);
+    }
+
+    /// Path of the track whose waveform is on screen, if any.
+    fn shown_path(&self) -> Option<&PathBuf> {
+        self.current
+            .map(|i| &self.tracks[i])
+            .or(self.preview.as_ref().map(|(path, _)| path))
     }
 
     fn request_start(&mut self, index: usize) -> Result<()> {
@@ -424,8 +442,14 @@ impl Player {
         ) {
             return self.load(index, stamp, &data);
         }
+        // A modified file keeps its waveform until analysis shows whether the levels changed.
+        let same_track = self.shown_path() == Some(&path);
         self.stop();
-        self.clear_current();
+        if same_track {
+            self.clear_current_track();
+        } else {
+            self.clear_current();
+        }
         if self.selection_anchor == self.cursor {
             self.select(index);
         }
@@ -880,6 +904,7 @@ pub fn run() -> Result<()> {
         pending: HashSet::new(),
         pending_start: None,
         preview: None,
+        shown_levels: Vec::new(),
         picker_open: false,
     }));
     let (picked, picker_rx) = mpsc::channel();
@@ -905,7 +930,12 @@ pub fn run() -> Result<()> {
                         .and_then(|data| p.load(index, stamp, &data))
                     {
                         Ok(()) => started = true,
-                        Err(err) => p.status(format!("{err:#}")),
+                        Err(err) => {
+                            if p.current.is_none() {
+                                p.waveform(None);
+                            }
+                            p.status(format!("{err:#}"));
+                        }
                     }
                 }
             }

@@ -591,8 +591,11 @@ impl Player {
         }
         self.begin()?;
         self.reset_output();
+        // A reloaded track keeps its waveform until analysis shows whether the levels changed.
+        if self.state.current != Some(id) {
+            self.state.waveform = Arc::default();
+        }
         self.state.current = None;
-        self.state.waveform = Arc::default();
         self.duration = Duration::ZERO;
         self.queue(track, None)?;
         self.state.pending = Some(id);
@@ -641,7 +644,10 @@ impl Player {
             {
                 track.duration = data.duration;
             }
-            self.state.waveform = Arc::new(data.levels());
+            let levels = data.levels();
+            if *self.state.waveform != levels {
+                self.state.waveform = Arc::new(levels);
+            }
         }
         self.gain = Some(gain);
         self.output_start = self.state.position;
@@ -708,6 +714,10 @@ impl Player {
         eprintln!("Barflarf: {error:#}");
         self.failed = true;
         self.state.status = error.to_string();
+        if self.state.current.is_none() {
+            // Drop a waveform kept on screen while its track was reloading.
+            self.state.waveform = Arc::default();
+        }
     }
 
     fn update_position(&mut self) {
