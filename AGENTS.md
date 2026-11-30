@@ -45,4 +45,13 @@ cargo build --locked --release
 - For desktop smoke tests, point `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, and `XDG_CACHE_HOME` at separate subdirectories under a temporary directory. Use generated audio and avoid modifying the user's live settings or playlist. Test the portal picker and desktop drag-and-drop separately; unit tests do not cover either.
 - **Do not let Xvfb auto-select a display on this machine.** Never use `Xvfb -displayfd` or `xvfb-run -a`: smoke tests have twice left the live Hyprland XWayland `:0` without its `/tmp/.X11-unix/X0` socket path. Use an explicit high display number (e.g. `Xvfb :99 -screen 0 800x600x24 -nolisten tcp`) only after checking that it is not the session's `$DISPLAY` and has no X lock, socket path (including an underscore-suffixed socket), or listener. If in doubt, pick another number. Set `DISPLAY` only for test processes, and clean up only the test PIDs you started. Check the original desktop display with `xdpyinfo` before and after the test; never remove existing X11 sockets or locks to make a test display available.
 - For playback or analysis changes, run the FFmpeg-backed test, including VBR MP3/Vorbis seeking. For interaction or layout changes, also verify the actual window (including a narrow width, when relevant). When updating [`docs/player.png`](docs/player.png), use synthetic tracks and crop to the app window.
-- Keep `target/` and temporary fixtures out of version control. Update README usage or SPEC behavior/format details alongside relevant changes, and report which platform builds and runtime paths were actually verified.
+- Keep `target/` and temporary fixtures out of version control. Update README build, storage, or config details or SPEC behavior/format details alongside relevant changes, and report which platform builds and runtime paths were actually verified.
+
+## README style
+
+[README.md](README.md) is deliberately short. When editing it:
+
+- Do not explain how to use the player. The UI follows standard UX patterns; the key bindings table is the only usage documentation.
+- Cover only what a user cannot infer: build requirements and commands, storage locations, config options, and test commands. Put behavior details and implementation notes in SPEC.md or this file.
+- Be concise: no restating, no marketing, no step-by-step instructions for obvious actions, and no implementation background.
+- Use ASCII only: straight single and double quotes, `-` rather than en/em dashes or minus signs, `x` rather than a multiplication sign, and the words Up, Down, Left, and Right (or `>` for menu paths) rather than arrow characters. Check with `grep -nP '[^\x00-\x7F]' README.md`.
