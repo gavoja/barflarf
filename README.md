@@ -71,7 +71,7 @@ The phone playlist is available under Barflarf > Playlist on the head unit. For 
 | Config | `~/.config/barflarf/config.toml` |
 | Analysis cache | `~/.cache/barflarf/analysis/` |
 
-XDG overrides are respected. On Android, these live in app-private storage. The cache can be deleted safely.
+XDG overrides are respected. On Android, these live in app-private storage. The cache can be deleted safely. Cache entries are keyed by track path and validated against file size, inode, and modification/change times, so a track is reanalyzed when it is re-rendered, renamed, moved, or its tags or permissions change. A re-rendered file is picked up the next time the track starts, not on resume from pause.
 
 ## Configuration
 
