@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Release bundle manifest. Keep the app components in sync with Cargo.toml and package-apk.sh. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.barflarf.prototype">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <queries>
+        <package android:name="com.google.android.projection.gearhead" />
+        <package android:name="com.google.android.googlequicksearchbox" />
+    </queries>
+    <application android:hasCode="true" android:icon="@drawable/barflarf" android:label="Barflarf">
+        <activity android:name="org.barflarf.prototype.BarflarfActivity"
+            android:configChanges="orientation|keyboardHidden|screenSize" android:exported="true">
+            <meta-data android:name="android.app.lib_name" android:value="barflarf" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <meta-data android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
+        <service android:name="org.barflarf.prototype.BarflarfService"
+            android:exported="true" android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>
