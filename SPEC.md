@@ -44,6 +44,7 @@ accent = "#38BDF8"
 - A single Previous click resets the current track if it has progressed, or starts the previous track otherwise. A double-click starts the previous track directly. Pause audio while distinguishing the two so the current track is never briefly restarted on a double-click.
 - Accent marks elaped playback.
 - Playlist should be automatically saved.
+- When the playlist overflows, show a non-interactive ink-colored scroll thumb flush with its right edge. Use the same width as the selection bar without reserving extra space.
 - Ctrl+Up and Ctrl+Down move the selection by one row as a block, preserving its order. A selection at the edge in the direction of travel stays put.
 - On desktop, dragging a playlist row selects and moves that row alone. Show the insertion position, scroll near the top or bottom edge while dragging, and commit the move only on release inside the playlist. Reordering does not interrupt playback. On Android, a long press on a row (without moving past the tap slop) starts the same drag; the row cannot be swiped away or started by that gesture, and releasing outside the playlist cancels the move.
 - Adding tracks to playlist should not start playback. On Android, a single tap on a playlist row starts that track, or resumes it if paused. Tapping the playing row does not restart it; scrolling and swiping do not start playback.

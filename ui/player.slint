@@ -423,6 +423,20 @@ export component PlayerWindow inherits Window {
                         }
                     }
                 }
+                // Paint the scroll thumb over the list without reserving layout space.
+                Rectangle {
+                    property <length> scroll-range: list.content-height - list.visible-height;
+                    visible: self.scroll-range > 0px && list.visible-height > 0px;
+                    x: list.width - self.width;
+                    y: self.scroll-range > 0px
+                        ? clamp(-list.content-y / self.scroll-range, 0, 1) * (list.visible-height - self.height)
+                        : 0px;
+                    width: Metrics.selection-width;
+                    height: self.scroll-range > 0px
+                        ? min(list.visible-height, max(1phx, list.visible-height * (list.visible-height / list.content-height)))
+                        : 0px;
+                    background: root.ink;
+                }
                 Rectangle {
                     property <int> target: playlist.drag-target;
                     visible: playlist.dragging && target != playlist.drag-source;
