@@ -6,7 +6,7 @@ A lightweight audio player for Linux and Android written in Rust, with a seekabl
 
 ## Controls
 
-Click **+** or drop files onto the playlist to add tracks without starting playback. Click the waveform to seek.
+Click **+** or drop files onto the playlist to add tracks without starting playback. Click the waveform to seek. On launch, the waveform shows the first playlist track; flat placeholder bars appear while no waveform is loaded.
 
 | Key | Action |
 | --- | --- |
@@ -44,7 +44,7 @@ Use `makepkg -s` to build without installing, or `sudo pacman -R barflarf` to un
 
 ### Android player
 
-Barflarf runs on Android 8 (API 26) or newer. Tap **+** to pick one or more audio files, then tap a playlist row to play it. Tapping the current row resumes playback if paused and does not restart it. Picking files never starts playback. Swipe a playlist row to the right to remove it without deleting the audio file. Tap the waveform to seek. On first play, Barflarf shows analysis progress and waits for loudness and waveform measurements. Stop or Pause cancels a pending start. Later plays reuse valid cached measurements.
+Barflarf runs on Android 8 (API 26) or newer. Tap **+** to pick one or more audio files, then tap a playlist row to play it. Tapping the current row resumes playback if paused and does not restart it. Picking files never starts playback. Swipe a playlist row to the right to remove it without deleting the audio file. Long-press a row, then drag it to move it; release inside the playlist to drop it, or outside to cancel. Tap the waveform to seek. On first play, Barflarf shows analysis progress and waits for loudness and waveform measurements. Stop or Pause cancels a pending start. Later plays reuse valid cached measurements.
 
 The Android interface defaults to 1.5× on top of the device’s display-density scale. To change it, edit `Metrics.android-ui-scale` in [`ui/player.slint`](ui/player.slint) and rebuild the APK. Waveform bar and gap sizes follow that scale and are rounded to whole physical pixels. Linux waveform bars and gaps remain three physical pixels wide.
 

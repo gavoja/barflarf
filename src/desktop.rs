@@ -113,6 +113,8 @@ struct Player {
     job_tx: mpsc::Sender<Job>,
     pending: HashSet<Job>,
     pending_start: Option<(usize, Stamp)>,
+    /// Idle waveform of the first playlist track, shown at launch until a track loads.
+    preview: Option<Job>,
     picker_open: bool,
 }
 
@@ -298,6 +300,14 @@ impl Player {
         let remaining: HashSet<_> = self.tracks.iter().collect();
         self.track_durations
             .retain(|path, _| remaining.contains(path));
+        if let Some((path, _)) = &self.preview
+            && !remaining.contains(path)
+        {
+            self.preview = None;
+            if self.current.is_none() {
+                self.waveform(None);
+            }
+        }
         let shifted = |i| if i >= range.end { i - range.len() } else { i };
         if let Some((i, stamp)) = self.pending_start {
             if range.contains(&i) {
@@ -350,6 +360,22 @@ impl Player {
         self.seek_keys.contains(&true)
     }
 
+    fn show_preview(&mut self) {
+        self.preview = self
+            .tracks
+            .first()
+            .and_then(|path| Some((path.clone(), Stamp::read(path).ok()?)));
+        if let Some((path, stamp)) = self.preview.clone() {
+            self.enqueue(path, stamp);
+        }
+    }
+
+    fn preview_ready(&mut self, job: &Job, data: &Analysis) {
+        if self.preview.as_ref() == Some(job) && self.transport_index().is_none() {
+            self.waveform(Some(data));
+        }
+    }
+
     fn cancel_pending_start(&mut self) {
         if self.pending_start.take().is_some() {
             self.status("");
@@ -370,6 +396,7 @@ impl Player {
     }
 
     fn clear_current(&mut self) {
+        self.preview = None;
         self.current = None;
         self.duration = None;
         self.ui().set_current(-1);
@@ -414,6 +441,7 @@ impl Player {
             .start(source, gain, self.seeking())
             .context("Cannot open audio output")?;
         self.playing = true;
+        self.preview = None;
         self.current = Some(index);
         if self.selection_anchor == self.cursor {
             self.select(index);
@@ -840,6 +868,7 @@ pub fn run() -> Result<()> {
         job_tx,
         pending: HashSet::new(),
         pending_start: None,
+        preview: None,
         picker_open: false,
     }));
     let (picked, picker_rx) = mpsc::channel();
@@ -853,6 +882,7 @@ pub fn run() -> Result<()> {
                 p.pending.remove(&job);
                 if let Ok(analysis) = &result {
                     p.set_track_duration(&job.0, analysis.duration);
+                    p.preview_ready(&job, analysis);
                 }
                 if let Some((index, stamp)) = p.pending_start
                     && p.tracks[index] == job.0
@@ -913,7 +943,7 @@ pub fn run() -> Result<()> {
     {
         let mut p = state.borrow_mut();
         p.publish_tracks();
-        p.waveform(None);
+        p.show_preview();
         for i in 0..p.tracks.len() {
             p.queue(i);
         }

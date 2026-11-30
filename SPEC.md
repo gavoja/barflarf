@@ -10,6 +10,7 @@ Barflarf audio player is an extremely lightweight and minimalistic audio player 
 - At the top there should be buttons for playback (google material icons used).
 - Below there should be a simple waveform - modern, composed of vertical bars centred vertically.
 - There should be no progress bar, the waveform will serve its purpose.
+- While no waveform is loaded, show a row of equal, low placeholder bars (`Metrics.waveform-placeholder-bar-height` in `ui/player.slint`, default 4 bar units). On Linux launch, show the first playlist track's waveform once its analysis is available, without selecting it as the current track; any track that loads replaces it. Fade the old bars out and the new bars in over 200 ms each with ease-in-out easing (`Metrics.waveform-fade`).
 - Below the waveform there should be a playlist.
 - Add tracks through the platform's file picker. On desktop, also support dragging and dropping files onto the playlist.
 - Calculate waveform and loudness analysis in the background. Store results in Barflarf's local cache under the platform's per-user cache location; do not modify audio files. Reuse valid entries and recompute when an entry is missing or the source track or analysis version has changed. Clearing the cache must not remove settings or the playlist.
@@ -44,7 +45,7 @@ accent = "#38BDF8"
 - Accent marks elaped playback.
 - Playlist should be automatically saved.
 - Ctrl+Up and Ctrl+Down move the selection by one row as a block, preserving its order. A selection at the edge in the direction of travel stays put.
-- On desktop, dragging a playlist row selects and moves that row alone. Show the insertion position, scroll near the top or bottom edge while dragging, and commit the move only on release inside the playlist. Reordering does not interrupt playback.
+- On desktop, dragging a playlist row selects and moves that row alone. Show the insertion position, scroll near the top or bottom edge while dragging, and commit the move only on release inside the playlist. Reordering does not interrupt playback. On Android, a long press on a row (without moving past the tap slop) starts the same drag; the row cannot be swiped away or started by that gesture, and releasing outside the playlist cancels the move.
 - Adding tracks to playlist should not start playback. On Android, a single tap on a playlist row starts that track, or resumes it if paused. Tapping the playing row does not restart it; scrolling and swiping do not start playback.
 - There is only one playlist - saved as the aforementioned `playlist.m3u8`. Items can be added to it via drag and drop or clicking the plus button.
 - The plus button should open a system file picker. It should be possible to select one or more file.

@@ -19,12 +19,18 @@ export global Metrics {
     out property <int> waveform-bar-width: 3;
     out property <int> waveform-bar-gap: 3;
     out property <float> waveform-bar-radius: 1;
+    // Height of the flat placeholder bars shown while no waveform is loaded, in the same units as bar width.
+    out property <int> waveform-placeholder-bar-height: 3;
+    // Each half of a waveform change: the old bars fade out, then the new ones fade in.
+    out property <duration> waveform-fade: 100ms;
     out property <length> playlist-row-height: 32px * ui-scale;
     out property <length> playlist-text-inset: 8px * ui-scale;
     out property <length> playlist-font-size: 14px * ui-scale;
     out property <length> playlist-drag-threshold: 5px * ui-scale;
     out property <length> playlist-swipe-threshold: 48px * ui-scale;
     out property <length> playlist-tap-slop: 8px;
+    // Longer than the list's 500 ms pan window, so a still touch can start a reorder drag.
+    out property <duration> playlist-long-press: 500ms;
     out property <length> playlist-scroll-edge: 12px * ui-scale;
     out property <length> playlist-scroll-step: 6px * ui-scale;
     out property <length> playlist-insertion-line-thickness: 3px * ui-scale;
@@ -104,8 +110,11 @@ export component PlayerWindow inherits Window {
     callback picker-ready();
 
     forward-focus: keys;
+    changed rms-levels => {
+        if root.rms-levels.length > 0 || wave.levels.length > 0 { wave.fading = true; }
+    }
     changed selected => {
-        if root.selected >= 0 && !playlist-pointer.dragging {
+        if root.selected >= 0 && !playlist.dragging {
             let top = root.selected * Metrics.playlist-row-height;
             let bottom = top + Metrics.playlist-row-height;
             if top < -list.content-y {
@@ -124,7 +133,7 @@ export component PlayerWindow inherits Window {
     }
     keys := FocusScope {
         key-pressed(event) => {
-            playlist-pointer.reset();
+            playlist.reset-drag();
             if event.text == " " { root.toggle(); return accept; }
             if event.text == Key.LeftArrow { root.seek-key(false, true); return accept; }
             if event.text == Key.RightArrow { root.seek-key(true, true); return accept; }
@@ -169,6 +178,17 @@ export component PlayerWindow inherits Window {
             }
             wave := Rectangle {
                 height: Metrics.waveform-height;
+                // Bars currently on screen; `rms-levels` replaces them once the old bars have faded out.
+                property <[float]> levels;
+                property <bool> fading: false;
+                Timer {
+                    interval: Metrics.waveform-fade;
+                    running: wave.fading;
+                    triggered => {
+                        wave.levels = root.rms-levels;
+                        wave.fading = false;
+                    }
+                }
                 property <length> pixel: 1phx;
                 property <length> bar-unit: Metrics.is-android ? Metrics.android-waveform-unit : self.pixel;
                 pure function snap-bar-size(units: float) -> length {
@@ -177,33 +197,75 @@ export component PlayerWindow inherits Window {
                 property <length> bar-width: self.snap-bar-size(Metrics.waveform-bar-width);
                 property <length> bar-gap: self.snap-bar-size(Metrics.waveform-bar-gap);
                 property <length> min-bar-height: self.snap-bar-size(2);
+                property <length> placeholder-bar-height: self.snap-bar-size(Metrics.waveform-placeholder-bar-height);
                 property <length> pitch: self.bar-width + self.bar-gap;
                 property <length> plot-area-width: max(0px, self.width - 2 * Metrics.waveform-inset);
-                property <int> count: root.rms-levels.length == 0 ? 0 : floor((self.plot-area-width + self.bar-gap) / self.pitch);
+                property <int> count: floor((self.plot-area-width + self.bar-gap) / self.pitch);
                 property <length> plot-width: max(0px, self.count * self.pitch - self.bar-gap);
                 property <length> plot-start: round((self.width - self.plot-width) / (2 * self.pixel)) * self.pixel;
-                for level[i] in root.waveform-columns(root.rms-levels, wave.count): Rectangle {
-                    x: wave.plot-start + i * wave.pitch;
-                    y: (wave.height - self.height) / 2;
-                    width: wave.bar-width;
-                    height: max(wave.min-bar-height, level * wave.height);
-                    border-radius: min(Metrics.waveform-bar-radius * wave.bar-unit, min(self.width, self.height) / 2);
-                    background: i * wave.pitch + self.width / 2 <= root.progress * wave.plot-width ? root.accent : root.ink;
+                bars := Rectangle {
+                    opacity: wave.fading ? 0 : 1;
+                    animate opacity { duration: Metrics.waveform-fade; easing: ease-in-out; }
+                    for level[i] in root.waveform-columns(wave.levels, wave.count): Rectangle {
+                        x: wave.plot-start + i * wave.pitch;
+                        y: (wave.height - self.height) / 2;
+                        width: wave.bar-width;
+                        height: max(wave.min-bar-height, level * wave.height);
+                        border-radius: min(Metrics.waveform-bar-radius * wave.bar-unit, min(self.width, self.height) / 2);
+                        background: i * wave.pitch + self.width / 2 <= root.progress * wave.plot-width ? root.accent : root.ink;
+                    }
+                    for i in wave.levels.length == 0 ? wave.count : 0: Rectangle {
+                        x: wave.plot-start + i * wave.pitch;
+                        y: (wave.height - self.height) / 2;
+                        width: wave.bar-width;
+                        height: wave.placeholder-bar-height;
+                        border-radius: min(Metrics.waveform-bar-radius * wave.bar-unit, min(self.width, self.height) / 2);
+                        background: root.ink;
+                    }
                 }
                 TouchArea {
                     clicked => {
-                        if wave.plot-area-width > 0px {
-                            let start = wave.count > 0 ? wave.plot-start : Metrics.waveform-inset;
-                            let span = wave.count > 0 ? wave.plot-width : wave.plot-area-width;
-                            root.seek(clamp((self.mouse-x - start) / span, 0, 1));
+                        if wave.plot-width > 0px {
+                            root.seek(clamp((self.mouse-x - wave.plot-start) / wave.plot-width, 0, 1));
                         }
                     }
                 }
             }
-            Rectangle {
+            playlist := Rectangle {
                 vertical-stretch: 1;
                 min-width: list.min-width;
                 min-height: list.min-height;
+                // Reorder state shared by the desktop pointer and Android long-press drags.
+                // Pointer coordinates are relative to the visible list, independent of recycled rows.
+                property <int> drag-source: -1;
+                property <bool> dragging: false;
+                property <length> drag-x;
+                property <length> drag-y;
+                property <int> drag-target: clamp(self.row-at(self.drag-y), 0, root.tracks.length - 1);
+                pure function row-at(y: length) -> int {
+                    return floor((y - list.content-y) / Metrics.playlist-row-height);
+                }
+                function point-at(x: length, y: length) {
+                    self.drag-x = x;
+                    self.drag-y = y;
+                }
+                function start-drag(row: int) {
+                    self.drag-source = row;
+                    self.dragging = true;
+                    root.select(row);
+                }
+                function reset-drag() {
+                    self.drag-source = -1;
+                    self.dragging = false;
+                }
+                // Commit only on release inside the list; a release elsewhere cancels the move.
+                function finish-drag() {
+                    let delta = self.drag-target - self.drag-source;
+                    let drop = self.dragging && self.drag-x >= 0px && self.drag-x < list.width
+                        && self.drag-y >= 0px && self.drag-y < list.visible-height;
+                    self.reset-drag();
+                    if drop && delta != 0 { root.reorder(delta); }
+                }
                 list := ListView {
                     x: 0;
                     y: 0;
@@ -241,7 +303,8 @@ export component PlayerWindow inherits Window {
                             }
                         }
                         swipe := SwipeGestureHandler {
-                            enabled: Metrics.is-android;
+                            // A long press turns the gesture into a reorder drag, so it can no longer remove the row.
+                            enabled: Metrics.is-android && !touch.holding;
                             width: parent.width;
                             height: parent.height;
                             handle-swipe-right: true;
@@ -252,105 +315,119 @@ export component PlayerWindow inherits Window {
                                     root.remove-track(i);
                                 }
                             }
-                            TouchArea {
+                            touch := TouchArea {
                                 enabled: Metrics.is-android;
                                 property <bool> moved-past-tap-slop: false;
+                                // This row instance owns the current reorder drag.
+                                property <bool> holding: false;
                                 pure function past-tap-slop() -> bool {
                                     return max(abs(self.mouse-x - self.pressed-x), abs(self.mouse-y - self.pressed-y)) >= Metrics.playlist-tap-slop;
+                                }
+                                function track-pointer() {
+                                    playlist.point-at(
+                                        self.absolute-position.x + self.mouse-x - playlist.absolute-position.x,
+                                        self.absolute-position.y + self.mouse-y - playlist.absolute-position.y);
                                 }
                                 pointer-event(event) => {
                                     if event.kind == PointerEventKind.down {
                                         self.moved-past-tap-slop = false;
+                                    } else if self.holding && event.kind == PointerEventKind.up {
+                                        self.holding = false;
+                                        self.track-pointer();
+                                        playlist.finish-drag();
+                                    } else if self.holding && event.kind == PointerEventKind.cancel {
+                                        self.holding = false;
+                                        playlist.reset-drag();
                                     }
                                 }
                                 moved => {
-                                    if self.pressed && self.past-tap-slop() {
+                                    if self.holding {
+                                        self.track-pointer();
+                                    } else if self.pressed && self.past-tap-slop() {
                                         self.moved-past-tap-slop = true;
                                     }
                                 }
                                 clicked => {
-                                    if !self.moved-past-tap-slop && !self.past-tap-slop() {
+                                    if !self.holding && !self.moved-past-tap-slop && !self.past-tap-slop() {
                                         keys.focus();
                                         root.activate(i);
                                     }
                                 }
                             }
                         }
+                        // The list stops claiming a still touch after its pan threshold, so a long press can drag the row.
+                        Timer {
+                            interval: Metrics.playlist-long-press;
+                            running: Metrics.is-android && touch.pressed && !touch.moved-past-tap-slop
+                                && !touch.holding && !playlist.dragging;
+                            triggered => {
+                                touch.holding = true;
+                                touch.track-pointer();
+                                keys.focus();
+                                playlist.start-drag(i);
+                            }
+                        }
                     }
                 }
                 // Desktop reorder grabs in viewport coordinates, independent of recycled list rows.
-                playlist-pointer := TouchArea {
+                TouchArea {
                     enabled: !Metrics.is-android;
                     width: list.width;
                     height: list.visible-height;
-                    property <int> source-row: -1;
-                    property <bool> dragging: false;
-                    property <int> target-row: clamp(self.row-at(self.mouse-y), 0, root.tracks.length - 1);
-                    mouse-cursor: self.dragging ? MouseCursor.grabbing : MouseCursor.default;
-
-                    pure function row-at(y: length) -> int {
-                        return floor((y - list.content-y) / Metrics.playlist-row-height);
-                    }
-                    function reset() {
-                        self.source-row = -1;
-                        self.dragging = false;
-                    }
+                    mouse-cursor: playlist.dragging ? MouseCursor.grabbing : MouseCursor.default;
                     pointer-event(event) => {
+                        playlist.point-at(self.mouse-x, self.mouse-y);
                         if event.kind == PointerEventKind.cancel {
-                            self.reset();
+                            playlist.reset-drag();
                         } else if event.button == PointerEventButton.left {
                             if event.kind == PointerEventKind.down {
-                                let row = self.row-at(self.mouse-y);
+                                let row = playlist.row-at(self.mouse-y);
                                 if row >= 0 && row < root.tracks.length {
-                                    self.source-row = row;
+                                    playlist.drag-source = row;
                                     keys.focus();
                                 }
                             } else if event.kind == PointerEventKind.up {
-                                let delta = self.target-row - self.source-row;
-                                let drop = self.dragging && self.mouse-x >= 0px && self.mouse-x < self.width
-                                    && self.mouse-y >= 0px && self.mouse-y < self.height;
-                                self.reset();
-                                if drop && delta != 0 { root.reorder(delta); }
+                                playlist.finish-drag();
                             }
                         }
                     }
                     moved => {
-                        if self.pressed && self.source-row >= 0 && !self.dragging
+                        playlist.point-at(self.mouse-x, self.mouse-y);
+                        if self.pressed && playlist.drag-source >= 0 && !playlist.dragging
                             && abs(self.mouse-y - self.pressed-y) >= Metrics.playlist-drag-threshold {
-                            self.dragging = true;
-                            root.select(self.source-row);
+                            playlist.start-drag(playlist.drag-source);
                         }
                     }
                     clicked => {
-                        if !self.dragging && self.source-row >= 0 && self.source-row == self.row-at(self.mouse-y) {
-                            root.select(self.source-row);
+                        if !playlist.dragging && playlist.drag-source >= 0 && playlist.drag-source == playlist.row-at(self.mouse-y) {
+                            root.select(playlist.drag-source);
                         }
                     }
                     double-clicked => {
-                        if !self.dragging && self.source-row >= 0 {
-                            root.activate(self.source-row);
+                        if !playlist.dragging && playlist.drag-source >= 0 {
+                            root.activate(playlist.drag-source);
                         }
                     }
                 }
                 Timer {
                     interval: 35ms;
-                    running: playlist-pointer.dragging;
+                    running: playlist.dragging;
                     triggered => {
-                        if playlist-pointer.mouse-x >= 0px && playlist-pointer.mouse-x < playlist-pointer.width {
-                            if playlist-pointer.mouse-y >= 0px && playlist-pointer.mouse-y < Metrics.playlist-scroll-edge {
+                        if playlist.drag-x >= 0px && playlist.drag-x < list.width {
+                            if playlist.drag-y >= 0px && playlist.drag-y < Metrics.playlist-scroll-edge {
                                 list.content-y = min(0px, list.content-y + Metrics.playlist-scroll-step);
-                            } else if playlist-pointer.mouse-y < list.visible-height
-                                && playlist-pointer.mouse-y > list.visible-height - Metrics.playlist-scroll-edge {
+                            } else if playlist.drag-y < list.visible-height
+                                && playlist.drag-y > list.visible-height - Metrics.playlist-scroll-edge {
                                 list.content-y = max(min(0px, list.visible-height - list.content-height), list.content-y - Metrics.playlist-scroll-step);
                             }
                         }
                     }
                 }
                 Rectangle {
-                    property <int> target: playlist-pointer.target-row;
-                    visible: playlist-pointer.dragging && target != playlist-pointer.source-row;
+                    property <int> target: playlist.drag-target;
+                    visible: playlist.dragging && target != playlist.drag-source;
                     x: 0;
-                    y: clamp(list.content-y + (target + (target > playlist-pointer.source-row ? 1 : 0))
+                    y: clamp(list.content-y + (target + (target > playlist.drag-source ? 1 : 0))
                         * Metrics.playlist-row-height, 0px, list.visible-height - self.height);
                     width: list.width;
                     height: Metrics.playlist-insertion-line-thickness;
@@ -375,6 +452,24 @@ export component PlayerWindow inherits Window {
                 wrap: Metrics.is-android ? TextWrap.word-wrap : TextWrap.no-wrap;
                 overflow: elide;
             }
+        }
+    }
+    // Autoscroll can recycle the row that started an Android drag and drop its pointer grab.
+    // Later touch events then land here, so the drag still finishes or cancels.
+    TouchArea {
+        enabled: Metrics.is-android && playlist.dragging;
+        width: root.width;
+        height: root.height;
+        pointer-event(event) => {
+            playlist.point-at(self.mouse-x - playlist.absolute-position.x, self.mouse-y - playlist.absolute-position.y);
+            if event.kind == PointerEventKind.up {
+                playlist.finish-drag();
+            } else if event.kind != PointerEventKind.move {
+                playlist.reset-drag();
+            }
+        }
+        moved => {
+            playlist.point-at(self.mouse-x - playlist.absolute-position.x, self.mouse-y - playlist.absolute-position.y);
         }
     }
 }

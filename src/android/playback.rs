@@ -44,6 +44,8 @@ pub(super) enum Command {
     Seek(Duration),
     Add(Vec<Document>),
     Remove(u64),
+    /// Moves a playlist entry to the given index, clamped to the playlist.
+    Move(u64, usize),
 }
 
 enum Event {
@@ -534,6 +536,10 @@ impl Player {
                 self.remove(id);
                 Ok(())
             }
+            Command::Move(id, index) => {
+                self.move_track(id, index);
+                Ok(())
+            }
         }
     }
 
@@ -805,6 +811,24 @@ impl Player {
         }
         let tracks = Arc::make_mut(&mut self.state.tracks);
         tracks.remove(index);
+        if let Err(error) = save_playlist(&self.playlist, tracks) {
+            self.state.status = format!("Could not save playlist: {error}");
+        }
+        self.platform.publish_catalog(tracks);
+    }
+
+    fn move_track(&mut self, id: u64, index: usize) {
+        let Some(from) = self.state.tracks.iter().position(|track| track.id == id) else {
+            return;
+        };
+        let to = index.min(self.state.tracks.len() - 1);
+        if from == to {
+            return;
+        }
+        // Tracks are addressed by ID, so reordering never interrupts playback.
+        let tracks = Arc::make_mut(&mut self.state.tracks);
+        let track = tracks.remove(from);
+        tracks.insert(to, track);
         if let Err(error) = save_playlist(&self.playlist, tracks) {
             self.state.status = format!("Could not save playlist: {error}");
         }

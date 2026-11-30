@@ -128,6 +128,18 @@ pub(super) fn bind(ui: &PlayerWindow) -> Timer {
             }
         }
     });
+    ui.on_reorder({
+        let weak = ui.as_weak();
+        let id_at = id_at.clone();
+        move |delta| {
+            if let Some(ui) = weak.upgrade()
+                && let Some(id) = id_at(ui.get_selected())
+                && let Some(index) = ui.get_selected().checked_add(delta)
+            {
+                media::send(Command::Move(id, index.max(0) as usize));
+            }
+        }
+    });
     ui.on_remove({
         let weak = ui.as_weak();
         move || {
@@ -165,23 +177,28 @@ fn render(ui: &PlayerWindow, rows: &VecModel<PlaylistRow>, last: &Snapshot, late
         ui.set_current(latest.current.and_then(index).unwrap_or(-1));
     }
     if !Arc::ptr_eq(&last.tracks, &latest.tracks) {
-        // Edits can delete rows and append rows, but never reorder them.
-        let mut i = 0;
-        for old in last.tracks.iter() {
-            match latest.tracks.get(i) {
-                Some(track) if old.id == track.id => {
-                    if old.duration != track.duration {
-                        rows.set_row_data(i, row(track));
-                    }
-                    i += 1;
-                }
-                _ => {
-                    rows.remove(i);
-                }
+        // Edits delete, append, or move rows. Patch the model in place so the list keeps its scroll position.
+        let mut ids: Vec<u64> = last.tracks.iter().map(|track| track.id).collect();
+        for i in (0..ids.len()).rev() {
+            if latest.track(ids[i]).is_none() {
+                ids.remove(i);
+                rows.remove(i);
             }
         }
-        for track in latest.tracks.iter().skip(i) {
-            rows.push(row(track));
+        for (i, track) in latest.tracks.iter().enumerate() {
+            let data = row(track);
+            if ids.get(i) == Some(&track.id) {
+                if rows.row_data(i).as_ref() != Some(&data) {
+                    rows.set_row_data(i, data);
+                }
+                continue;
+            }
+            if let Some(from) = ids[i..].iter().position(|&id| id == track.id) {
+                ids.remove(i + from);
+                rows.remove(i + from);
+            }
+            ids.insert(i, track.id);
+            rows.insert(i, data);
         }
     }
     if !Arc::ptr_eq(&last.waveform, &latest.waveform) {
