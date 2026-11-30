@@ -14,6 +14,7 @@ A lightweight audio player for Linux and Android with a seekable waveform and lo
 | Shift+Up / Shift+Down | Extend or shrink the selection |
 | Escape | Keep only the active row selected |
 | Left / Right | Seek by 2 seconds; hold to seek silently |
+| Shift+Left / Shift+Right | Seek by 10 seconds |
 | Ctrl+Up / Ctrl+Down | Move the selected tracks |
 | Delete | Remove the selected tracks |
 

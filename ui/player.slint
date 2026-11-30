@@ -99,7 +99,7 @@ export component PlayerWindow inherits Window {
     pure callback has-dropped-files(data-transfer) -> bool;
     callback drop-files(data-transfer) -> bool;
     callback seek(float);
-    callback seek-key(bool, bool);
+    callback seek-key(bool, bool, bool);
     callback select(int);
     callback activate(int);
     callback move-selection(int, bool);
@@ -136,8 +136,8 @@ export component PlayerWindow inherits Window {
         key-pressed(event) => {
             playlist.reset-drag();
             if event.text == " " { root.toggle(); return accept; }
-            if event.text == Key.LeftArrow { root.seek-key(false, true); return accept; }
-            if event.text == Key.RightArrow { root.seek-key(true, true); return accept; }
+            if event.text == Key.LeftArrow { root.seek-key(false, true, event.modifiers.shift); return accept; }
+            if event.text == Key.RightArrow { root.seek-key(true, true, event.modifiers.shift); return accept; }
             if event.text == Key.Delete { root.remove(); return accept; }
             if event.text == Key.Escape && root.selected >= 0 { root.select(root.selected); return accept; }
             if event.text == Key.Insert { root.set-selection-active(true); return accept; }
@@ -151,8 +151,8 @@ export component PlayerWindow inherits Window {
             return reject;
         }
         key-released(event) => {
-            if event.text == Key.LeftArrow { root.seek-key(false, false); return accept; }
-            if event.text == Key.RightArrow { root.seek-key(true, false); return accept; }
+            if event.text == Key.LeftArrow { root.seek-key(false, false, false); return accept; }
+            if event.text == Key.RightArrow { root.seek-key(true, false, false); return accept; }
             return reject;
         }
         VerticalLayout {

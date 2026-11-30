@@ -24,6 +24,9 @@ use crate::{
 };
 
 const SEEK_STEP: Duration = Duration::from_secs(2);
+const SEEK_LONG_STEP: Duration = Duration::from_secs(10);
+/// Seek marks closer than this in the requested direction are skipped.
+const SEEK_MIN_DELTA: Duration = Duration::from_secs(1);
 const SEEK_REPEAT_INTERVAL: Duration = Duration::from_millis(100);
 const PREVIOUS_DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(200);
 
@@ -494,9 +497,14 @@ impl Player {
         }
     }
 
-    fn seek_step(&self, forward: bool) {
+    fn seek_step(&self, step: Duration, forward: bool) {
         if let Some(sink) = &self.audio.sink {
-            self.seek_to(seek_step_target(sink.get_pos(), self.duration, forward));
+            self.seek_to(seek_step_target(
+                sink.get_pos(),
+                self.duration,
+                step,
+                forward,
+            ));
         }
     }
 
@@ -510,20 +518,24 @@ impl Player {
     }
 }
 
-fn seek_step_target(position: Duration, duration: Option<Duration>, forward: bool) -> Duration {
+fn seek_step_target(
+    position: Duration,
+    duration: Option<Duration>,
+    step: Duration,
+    forward: bool,
+) -> Duration {
     let seconds = position.as_secs();
-    let boundary = Duration::from_secs(seconds - seconds % SEEK_STEP.as_secs());
+    let boundary = Duration::from_secs(seconds - seconds % step.as_secs());
     let offset = position - boundary;
-    let min_delta = SEEK_STEP / 2;
     let target = if forward {
-        let next = boundary.saturating_add(SEEK_STEP);
-        if SEEK_STEP - offset < min_delta {
-            next.saturating_add(SEEK_STEP)
+        let next = boundary.saturating_add(step);
+        if step - offset < SEEK_MIN_DELTA {
+            next.saturating_add(step)
         } else {
             next
         }
-    } else if offset < min_delta {
-        boundary.saturating_sub(SEEK_STEP)
+    } else if offset < SEEK_MIN_DELTA {
+        boundary.saturating_sub(step)
     } else {
         boundary
     };
@@ -543,11 +555,34 @@ fn seek_steps_skip_marks_less_than_one_second_away() {
     ] {
         let position = Duration::from_millis(millis);
         assert_eq!(
-            seek_step_target(position, None, false),
+            seek_step_target(position, None, SEEK_STEP, false),
             Duration::from_secs(backward)
         );
         assert_eq!(
-            seek_step_target(position, None, true),
+            seek_step_target(position, None, SEEK_STEP, true),
+            Duration::from_secs(forward)
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn long_seek_steps_skip_marks_less_than_one_second_away() {
+    for (millis, backward, forward) in [
+        (90_000, 80, 100),
+        (90_999, 80, 100),
+        (91_000, 90, 100),
+        (95_000, 90, 100),
+        (99_000, 90, 100),
+        (99_001, 90, 110),
+    ] {
+        let position = Duration::from_millis(millis);
+        assert_eq!(
+            seek_step_target(position, None, SEEK_LONG_STEP, false),
+            Duration::from_secs(backward)
+        );
+        assert_eq!(
+            seek_step_target(position, None, SEEK_LONG_STEP, true),
             Duration::from_secs(forward)
         );
     }
@@ -558,19 +593,22 @@ fn seek_steps_skip_marks_less_than_one_second_away() {
 fn seek_steps_move_in_both_directions_and_respect_track_bounds() {
     let pos = SEEK_STEP * 3;
     let end = pos + SEEK_STEP / 2;
-    assert_eq!(seek_step_target(pos, None, true), pos + SEEK_STEP);
-    assert_eq!(seek_step_target(pos, Some(end), false), pos - SEEK_STEP);
-    assert_eq!(seek_step_target(pos, Some(end), true), end);
-    assert_eq!(seek_step_target(end, Some(end), false), pos);
+    let target =
+        |position, duration, forward| seek_step_target(position, duration, SEEK_STEP, forward);
+    assert_eq!(target(pos, None, true), pos + SEEK_STEP);
+    assert_eq!(target(pos, Some(end), false), pos - SEEK_STEP);
+    assert_eq!(target(pos, Some(end), true), end);
+    assert_eq!(target(end, Some(end), false), pos);
     let late = end + Duration::from_millis(100);
     let late_end = end + Duration::from_millis(1500);
-    assert_eq!(seek_step_target(late, Some(late_end), true), late_end);
+    assert_eq!(target(late, Some(late_end), true), late_end);
     assert_eq!(
-        seek_step_target(Duration::from_millis(900), None, false),
+        target(Duration::from_millis(900), None, false),
         Duration::ZERO
     );
+    assert_eq!(target(Duration::ZERO, None, false), Duration::ZERO);
     assert_eq!(
-        seek_step_target(Duration::ZERO, None, false),
+        seek_step_target(Duration::from_secs(5), None, SEEK_LONG_STEP, false),
         Duration::ZERO
     );
 }
@@ -723,7 +761,7 @@ fn finish_previous(state: &Controller, prefer_previous: bool) {
     sync_playback(state);
 }
 
-fn seek_key(state: &Controller, forward: bool, pressed: bool) {
+fn seek_key(state: &Controller, forward: bool, pressed: bool, long: bool) {
     let (changed, step) = {
         let mut player = state.borrow_mut();
         let was_seeking = player.seeking();
@@ -741,7 +779,8 @@ fn seek_key(state: &Controller, forward: bool, pressed: bool) {
     }
     if step {
         let mut player = state.borrow_mut();
-        player.seek_step(forward);
+        let step = if long { SEEK_LONG_STEP } else { SEEK_STEP };
+        player.seek_step(step, forward);
         player.last_seek_step = Some(Instant::now());
     }
 }
@@ -784,8 +823,8 @@ fn bind(ui: &PlayerWindow, state: &Controller, picked: mpsc::Sender<Vec<PathBuf>
     });
     callback!(on_previous, |s| previous(&s));
     callback!(on_seek, |s, frac| s.borrow().seek(frac));
-    callback!(on_seek_key, |s, forward, pressed| seek_key(
-        &s, forward, pressed
+    callback!(on_seek_key, |s, forward, pressed, long| seek_key(
+        &s, forward, pressed, long
     ));
     callback!(on_select, |s, idx| s.borrow_mut().select(idx as usize));
     callback!(on_activate, |s, idx| {
