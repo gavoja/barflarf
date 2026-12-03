@@ -25,6 +25,7 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 const OUTPUT_STALL_TIMEOUT: Duration = Duration::from_secs(2);
 const PREVIOUS_INTERVAL: Duration = Duration::from_millis(200);
 const ANALYSIS_UPDATE_INTERVAL: Duration = Duration::from_millis(300);
+const DUCK_VOLUME: f32 = 0.2;
 
 // android.media.session.PlaybackState values.
 const STATE_STOPPED: i32 = 1;
@@ -38,6 +39,7 @@ pub(super) enum Command {
     Search(String),
     Toggle(Option<u64>),
     Pause,
+    SetDucked(bool),
     Stop,
     Next,
     Previous,
@@ -136,6 +138,7 @@ impl Engine {
                     & (i64::MAX as u64 >> 1),
                 duration: Duration::ZERO,
                 gain: None,
+                ducked: false,
                 output_start: Duration::ZERO,
                 last_progress: (Instant::now(), Duration::ZERO),
                 output_events,
@@ -329,6 +332,7 @@ struct Player {
     pending: Option<u64>,
     duration: Duration,
     gain: Option<f32>,
+    ducked: bool,
     output_start: Duration,
     last_progress: (Instant, Duration),
     output_events: mpsc::Sender<Event>,
@@ -512,6 +516,15 @@ impl Player {
                 self.pause();
                 Ok(())
             }
+            Command::SetDucked(ducked) => {
+                if self.foreground {
+                    self.ducked = ducked;
+                    if let (Some(sink), Some(gain)) = (&self.audio.sink, self.gain) {
+                        sink.set_volume(self.output_volume(gain));
+                    }
+                }
+                Ok(())
+            }
             Command::Stop => {
                 self.stop();
                 Ok(())
@@ -630,8 +643,9 @@ impl Player {
         };
         let token = self.token;
         let events = self.output_events.clone();
+        let volume = self.output_volume(gain);
         self.audio
-            .start(source, gain, move |error| {
+            .start(source, volume, move |error| {
                 let _ = events.send(Event::OutputError(token, error));
             })
             .context("Cannot start audio output")?;
@@ -656,6 +670,14 @@ impl Player {
         Ok(())
     }
 
+    fn output_volume(&self, gain: f32) -> f32 {
+        if self.ducked {
+            gain * DUCK_VOLUME
+        } else {
+            gain
+        }
+    }
+
     fn begin(&mut self) -> Result<()> {
         if !self.foreground {
             self.platform.begin_playback()?;
@@ -665,6 +687,7 @@ impl Player {
     }
 
     fn end(&mut self) {
+        self.ducked = false;
         if self.foreground {
             self.foreground = false;
             self.platform.end_playback();

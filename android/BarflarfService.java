@@ -76,10 +76,23 @@ public final class BarflarfService extends MediaBrowserService {
         AudioAttributes attributes = new AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build();
+        // Request callbacks instead of automatic ducking so the AAudio player can
+        // apply attenuation itself, including when a stream opens during a prompt.
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(attributes).setWillPauseWhenDucked(true)
                 .setOnAudioFocusChangeListener(change -> {
-                    if (change < 0) nativeCommand("pause", 0, null);
+                    switch (change) {
+                        case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:
+                            nativeCommand("duck", 1, null);
+                            break;
+                        case AudioManager.AUDIOFOCUS_GAIN:
+                            nativeCommand("duck", 0, null);
+                            break;
+                        case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
+                        case AudioManager.AUDIOFOCUS_LOSS:
+                            nativeCommand("pause", 0, null);
+                            break;
+                    }
                 }, main).build();
         openPlayer = PendingIntent.getActivity(this, 0,
                 new Intent(this, BarflarfActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),

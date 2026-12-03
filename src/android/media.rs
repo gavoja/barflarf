@@ -76,6 +76,7 @@ extern "system" fn Java_org_barflarf_prototype_BarflarfService_nativeCommand<'lo
             "play" => Command::Play(u64::try_from(argument).ok().filter(|&id| id > 0)),
             "search" => Command::Search(query.try_to_string(env)?),
             "pause" => Command::Pause,
+            "duck" => Command::SetDucked(argument != 0),
             "stop" => Command::Stop,
             "next" => Command::Next,
             "previous" => Command::Previous,
