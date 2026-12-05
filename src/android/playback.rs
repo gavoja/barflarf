@@ -45,14 +45,22 @@ pub(super) enum Command {
     Previous,
     Seek(Duration),
     Add(Vec<Document>),
+    Open(Document),
     Remove(u64),
     /// Moves a playlist entry to the given index, clamped to the playlist.
     Move(u64, usize),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DocumentAction {
+    Restore,
+    Add,
+    Open,
+}
+
 enum Event {
     Command(Command),
-    Documents(Vec<(Document, String)>, bool, bool),
+    Documents(Vec<(Document, String)>, DocumentAction, bool),
     Progress(u64, AnalysisProgress),
     Prepared(u64, Box<Result<Prepared>>),
     OutputError(u64, rodio::cpal::StreamError),
@@ -110,7 +118,7 @@ impl Engine {
         let mut state = Snapshot::default();
         let restoring = match load_playlist(&playlist) {
             Ok(restored) => {
-                documents.send((restored, true))?;
+                documents.send((restored, DocumentAction::Restore))?;
                 true
             }
             Err(_) => {
@@ -173,10 +181,10 @@ impl Drop for Engine {
 
 fn scan_documents(
     platform: &Platform,
-    scan: mpsc::Receiver<(Vec<Document>, bool)>,
+    scan: mpsc::Receiver<(Vec<Document>, DocumentAction)>,
     events: mpsc::Sender<Event>,
 ) {
-    for (documents, restoring) in scan {
+    for (documents, action) in scan {
         let mut tracks = Vec::new();
         let mut errors = false;
         for document in documents {
@@ -193,14 +201,14 @@ fn scan_documents(
             })();
             if probe.is_err() {
                 errors = true;
-                if !restoring {
+                if action != DocumentAction::Restore {
                     continue;
                 }
             }
             tracks.push((document, name));
         }
         if events
-            .send(Event::Documents(tracks, restoring, errors))
+            .send(Event::Documents(tracks, action, errors))
             .is_err()
         {
             break;
@@ -324,7 +332,7 @@ struct Player {
     platform: Platform,
     playlist: PathBuf,
     config: PathBuf,
-    documents: mpsc::Sender<(Vec<Document>, bool)>,
+    documents: mpsc::Sender<(Vec<Document>, DocumentAction)>,
     jobs: mpsc::Sender<Job>,
     active: Arc<AtomicU64>,
     token: u64,
@@ -399,14 +407,18 @@ impl Player {
                         result => result,
                     }
                 }
-                Ok(Event::Documents(tracks, restoring, errors)) => {
-                    self.add(tracks, restoring, errors);
-                    if restoring {
-                        self.restoring = false;
+                Ok(Event::Documents(tracks, action, errors)) => {
+                    let added = self.add(tracks, action == DocumentAction::Restore, errors);
+                    match action {
+                        DocumentAction::Restore => {
+                            self.restoring = false;
+                            self.deferred
+                                .take()
+                                .map_or(Ok(()), |command| self.command(command))
+                        }
+                        DocumentAction::Open => added.map_or(Ok(()), |id| self.play(Some(id))),
+                        DocumentAction::Add => Ok(()),
                     }
-                    self.deferred
-                        .take()
-                        .map_or(Ok(()), |command| self.command(command))
                 }
                 Ok(Event::Progress(token, progress)) if self.pending == Some(token) => {
                     self.state.status = match progress {
@@ -544,12 +556,8 @@ impl Player {
                 }
             }
             Command::Seek(pos) => self.seek(pos),
-            Command::Add(documents) => {
-                if self.documents.send((documents, false)).is_err() {
-                    self.state.status = "Document worker is unavailable".into();
-                }
-                Ok(())
-            }
+            Command::Add(documents) => self.scan(documents, DocumentAction::Add),
+            Command::Open(document) => self.scan(vec![document], DocumentAction::Open),
             Command::Remove(id) => {
                 self.remove(id);
                 Ok(())
@@ -559,6 +567,13 @@ impl Player {
                 Ok(())
             }
         }
+    }
+
+    fn scan(&mut self, documents: Vec<Document>, action: DocumentAction) -> Result<()> {
+        if self.documents.send((documents, action)).is_err() {
+            self.state.status = "Document worker is unavailable".into();
+        }
+        Ok(())
     }
 
     fn play(&mut self, id: Option<u64>) -> Result<()> {
@@ -806,10 +821,16 @@ impl Player {
         self.seek(Duration::ZERO)
     }
 
-    fn add(&mut self, documents: Vec<(Document, String)>, restoring: bool, errors: bool) {
+    fn add(
+        &mut self,
+        documents: Vec<(Document, String)>,
+        restoring: bool,
+        errors: bool,
+    ) -> Option<u64> {
         let temporary = documents.iter().any(|(doc, _)| !doc.persistent);
         let changed = !documents.is_empty();
         let tracks = Arc::make_mut(&mut self.state.tracks);
+        let first = tracks.len();
         for (document, name) in documents {
             self.last_id += 1;
             tracks.push(Track {
@@ -835,6 +856,7 @@ impl Player {
         if changed {
             self.platform.publish_catalog(tracks);
         }
+        tracks.get(first).map(|track| track.id)
     }
 
     fn remove(&mut self, id: u64) {

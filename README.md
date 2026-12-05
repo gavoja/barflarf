@@ -35,6 +35,8 @@ cd pkgbuild
 makepkg -si
 ```
 
+The package registers Barflarf for supported audio types in the file manager. MPRIS media controls require a D-Bus session bus.
+
 ### Android
 
 Requires Android 8 (API 26) or newer, a JDK, the `aarch64-linux-android` Rust target, and Google's [Android command-line tools](https://developer.android.com/studio#command-line-tools-only) under `~/.local/share/android-sdk/cmdline-tools/latest` (or set `ANDROID_HOME`). The pinned Slint build needs NDK r30 (`30.0.16248370`).

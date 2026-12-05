@@ -12,7 +12,7 @@ use jni::{
 };
 
 use super::{
-    Platform, Track,
+    Document, Platform, Track,
     playback::{Command, Engine, Snapshot},
 };
 
@@ -87,6 +87,27 @@ extern "system" fn Java_org_barflarf_prototype_BarflarfService_nativeCommand<'lo
         Ok(())
     })
     .resolve::<LogErrorAndDefault>();
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_org_barflarf_prototype_BarflarfActivity_nativeOpenDocument<'local>(
+    mut env: EnvUnowned<'local>,
+    _activity: JObject<'local>,
+    uri: JString<'local>,
+    persistent: jni::sys::jboolean,
+) -> jni::sys::jboolean {
+    env.with_env(|env| -> jni::errors::Result<_> {
+        let accepted = send(Command::Open(Document {
+            uri: uri.try_to_string(env)?,
+            persistent: persistent != jni::sys::JNI_FALSE,
+        }));
+        Ok(if accepted {
+            jni::sys::JNI_TRUE
+        } else {
+            jni::sys::JNI_FALSE
+        })
+    })
+    .resolve::<LogErrorAndDefault>()
 }
 
 impl Platform {

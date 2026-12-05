@@ -28,9 +28,11 @@ toml = "0.9"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 directories = "6"
+futures-channel = "0.3"
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal", "wayland"] }
 slint = { workspace = true, features = ["std", "compat-1-2", "renderer-software", "software-renderer-path", "software-renderer-systemfonts", "raw-window-handle-06", "unstable-winit-031"] }
 url = "2"
+zbus = "5"
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = { version = "0.22.4", default-features = false }
@@ -63,6 +65,27 @@ has_code = true
 
 [package.metadata.android.application.activity]
 name = "org.barflarf.prototype.BarflarfActivity"
+launch_mode = "singleTask"
+
+# Keep in sync with android/AndroidManifest.xml (release bundles).
+[[package.metadata.android.application.activity.intent_filter]]
+actions = ["android.intent.action.VIEW"]
+categories = ["android.intent.category.DEFAULT"]
+data = [
+    { scheme = "content" },
+    { mime_type = "audio/mpeg" },
+    { mime_type = "audio/flac" },
+    { mime_type = "audio/x-flac" },
+    { mime_type = "audio/wav" },
+    { mime_type = "audio/x-wav" },
+    { mime_type = "audio/vnd.wave" },
+    { mime_type = "audio/ogg" },
+    { mime_type = "audio/x-vorbis+ogg" },
+    { mime_type = "application/ogg" },
+    { mime_type = "audio/mp4" },
+    { mime_type = "audio/m4a" },
+    { mime_type = "audio/x-m4a" },
+]
 
 [package.metadata.android.sdk]
 # Rodio's Android output backend uses Android 8's AAudio API.

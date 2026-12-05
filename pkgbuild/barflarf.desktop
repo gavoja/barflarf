@@ -2,7 +2,8 @@
 Type=Application
 Name=Barflarf
 Comment=Play local audio files
-Exec=/usr/bin/barflarf
+Exec=barflarf %F
+MimeType=audio/mpeg;audio/flac;audio/x-flac;audio/wav;audio/x-wav;audio/vnd.wave;audio/ogg;audio/x-vorbis+ogg;application/ogg;audio/mp4;audio/x-m4a;
 Icon=barflarf
 Terminal=false
 Categories=AudioVideo;Audio;Player;

@@ -11,11 +11,29 @@
     </queries>
     <application android:hasCode="true" android:icon="@drawable/barflarf" android:label="Barflarf">
         <activity android:name="org.barflarf.prototype.BarflarfActivity"
-            android:configChanges="orientation|keyboardHidden|screenSize" android:exported="true">
+            android:configChanges="orientation|keyboardHidden|screenSize" android:exported="true"
+            android:launchMode="singleTask">
             <meta-data android:name="android.app.lib_name" android:value="barflarf" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:mimeType="audio/mpeg" />
+                <data android:mimeType="audio/flac" />
+                <data android:mimeType="audio/x-flac" />
+                <data android:mimeType="audio/wav" />
+                <data android:mimeType="audio/x-wav" />
+                <data android:mimeType="audio/vnd.wave" />
+                <data android:mimeType="audio/ogg" />
+                <data android:mimeType="audio/x-vorbis+ogg" />
+                <data android:mimeType="application/ogg" />
+                <data android:mimeType="audio/mp4" />
+                <data android:mimeType="audio/m4a" />
+                <data android:mimeType="audio/x-m4a" />
             </intent-filter>
         </activity>
         <meta-data android:name="com.google.android.gms.car.application"

@@ -23,6 +23,8 @@ use crate::{
     ui::{self, PlayerWindow, PlaylistRow, duration_label},
 };
 
+mod mpris;
+
 const SEEK_STEP: Duration = Duration::from_secs(2);
 const SEEK_LONG_STEP: Duration = Duration::from_secs(10);
 /// Seek marks closer than this in the requested direction are skipped.
@@ -107,6 +109,10 @@ struct Player {
     selection_anchor: Option<usize>,
     current: Option<usize>,
     audio: audio::Audio,
+    media: Option<mpris::Publisher>,
+    track_serial: u64,
+    volume: f64,
+    gain: f32,
     playing: bool,
     seek_keys: [bool; 2],
     last_seek_step: Option<Instant>,
@@ -115,12 +121,19 @@ struct Player {
     progress_timer: Timer,
     job_tx: mpsc::Sender<Job>,
     pending: HashSet<Job>,
-    pending_start: Option<(usize, Stamp)>,
+    pending_start: Option<PendingStart>,
     /// Idle waveform of the first playlist track, shown at launch until a track loads.
     preview: Option<Job>,
     /// Levels last sent to the UI; an unchanged waveform is not resent, so it does not fade.
     shown_levels: Vec<f32>,
     picker_open: bool,
+}
+
+#[derive(Clone, Copy)]
+struct PendingStart {
+    index: usize,
+    stamp: Stamp,
+    playing: bool,
 }
 
 type Job = (PathBuf, Stamp);
@@ -290,7 +303,9 @@ impl Player {
             }
         };
         self.current = self.current.map(moved);
-        self.pending_start = self.pending_start.map(|(i, stamp)| (moved(i), stamp));
+        if let Some(pending) = &mut self.pending_start {
+            pending.index = moved(pending.index);
+        }
         self.cursor = self.cursor.map(moved);
         self.selection_anchor = self.selection_anchor.map(moved);
         self.publish_tracks();
@@ -314,11 +329,11 @@ impl Player {
             }
         }
         let shifted = |i| if i >= range.end { i - range.len() } else { i };
-        if let Some((i, stamp)) = self.pending_start {
-            if range.contains(&i) {
+        if let Some(pending) = &mut self.pending_start {
+            if range.contains(&pending.index) {
                 self.cancel_pending_start();
             } else {
-                self.pending_start = Some((shifted(i), stamp));
+                pending.index = shifted(pending.index);
             }
         }
         if self.current.is_some_and(|i| range.contains(&i)) {
@@ -395,11 +410,13 @@ impl Player {
     /// Shows Pause on the play button while playback is intended or a start is pending.
     fn publish_playing(&self) {
         self.ui()
-            .set_playing(self.playing || self.pending_start.is_some());
+            .set_playing(self.playing || self.pending_start.is_some_and(|p| p.playing));
     }
 
     fn transport_index(&self) -> Option<usize> {
-        self.pending_start.map(|(index, _)| index).or(self.current)
+        self.pending_start
+            .map(|pending| pending.index)
+            .or(self.current)
     }
 
     fn stop(&mut self) {
@@ -433,7 +450,7 @@ impl Player {
             .or(self.preview.as_ref().map(|(path, _)| path))
     }
 
-    fn request_start(&mut self, index: usize) -> Result<()> {
+    fn request_start(&mut self, index: usize, playing: bool) -> Result<()> {
         self.cancel_pending_start();
         let path = self.tracks[index].clone();
         let stamp =
@@ -443,7 +460,7 @@ impl Player {
             path.as_os_str().as_encoded_bytes(),
             stamp,
         ) {
-            return self.load(index, stamp, &data);
+            return self.load(index, stamp, &data, playing);
         }
         // A modified file keeps its waveform until analysis shows whether the levels changed.
         let same_track = self.shown_path() == Some(&path);
@@ -456,14 +473,18 @@ impl Player {
         if self.selection_anchor == self.cursor {
             self.select(index);
         }
-        self.pending_start = Some((index, stamp));
+        self.pending_start = Some(PendingStart {
+            index,
+            stamp,
+            playing,
+        });
         self.publish_playing();
         self.status("Analyzing loudness before playback…");
         self.enqueue(path, stamp);
         Ok(())
     }
 
-    fn load(&mut self, index: usize, stamp: Stamp, data: &Analysis) -> Result<()> {
+    fn load(&mut self, index: usize, stamp: Stamp, data: &Analysis, playing: bool) -> Result<()> {
         let path = self.tracks[index].clone();
         let gain = playback_gain(data, self.config.target_lufs)?;
         let file = File::open(&path).with_context(|| format!("Cannot open {}", path.display()))?;
@@ -474,9 +495,15 @@ impl Player {
         let source = audio::decode(file, &path)
             .with_context(|| format!("Cannot decode {}", path.display()))?;
         self.audio
-            .start(source, gain, self.seeking())
+            .start(
+                source,
+                gain * self.volume as f32,
+                !playing || self.seeking(),
+            )
             .context("Cannot open audio output")?;
-        self.playing = true;
+        self.gain = gain;
+        self.track_serial += 1;
+        self.playing = playing;
         self.publish_playing();
         self.preview = None;
         self.current = Some(index);
@@ -511,7 +538,10 @@ impl Player {
     fn seek_to(&self, pos: Duration) {
         if let Some(sink) = &self.audio.sink {
             match sink.try_seek(pos) {
-                Ok(()) => self.progress(pos),
+                Ok(()) => {
+                    self.progress(pos);
+                    self.media_seeked(pos);
+                }
                 Err(err) => self.status(format!("Seek failed: {err}")),
             }
         }
@@ -619,6 +649,24 @@ fn neighbor(index: usize, delta: i32, len: usize) -> Option<usize> {
         .filter(|&i| i < len)
 }
 
+fn next_index(player: &Player) -> Option<usize> {
+    player
+        .transport_index()
+        .or(player.selected_track())
+        .and_then(|i| neighbor(i, 1, player.tracks.len()))
+}
+
+fn open_files(state: &Controller, paths: Vec<PathBuf>) {
+    let mut player = state.borrow_mut();
+    let first = player.tracks.len();
+    player.add(paths);
+    if player.tracks.len() > first {
+        player.select(first);
+        drop(player);
+        start(state, first);
+    }
+}
+
 fn watch_progress(state: &Controller) {
     let weak = Rc::downgrade(state);
     state.borrow().progress_timer.start(
@@ -638,23 +686,28 @@ fn watch_progress(state: &Controller) {
                 .current
                 .and_then(|i| neighbor(i, 1, player.tracks.len()));
             if let Some(next) = next {
-                if let Err(err) = player.request_start(next) {
+                if let Err(err) = player.request_start(next, true) {
                     player.stop();
                     player.status(format!("{err:#}"));
                 }
             } else {
                 player.stop();
             }
+            player.publish_media();
         },
     );
 }
 
 fn start(state: &Controller, index: usize) {
+    load_track(state, index, true);
+}
+
+fn load_track(state: &Controller, index: usize, playing: bool) {
     {
         let mut player = state.borrow_mut();
         player.previous_timer.stop();
         player.status("");
-        if let Err(err) = player.request_start(index) {
+        if let Err(err) = player.request_start(index, playing) {
             player.status(format!("{err:#}"));
         }
     }
@@ -687,6 +740,7 @@ fn set_playing(state: &Controller, playing: bool) {
 
 fn sync_playback(state: &Controller) {
     let player = state.borrow();
+    player.publish_media();
     let Some(sink) = &player.audio.sink else {
         return;
     };
@@ -789,7 +843,10 @@ fn bind(ui: &PlayerWindow, state: &Controller, picked: mpsc::Sender<Vec<PathBuf>
     macro_rules! callback {
         ($name:ident, |$p:ident $(, $arg:ident)*| $body:expr) => {{
             let $p = Rc::clone(state);
-            ui.$name(move |$($arg),*| $body);
+            ui.$name(move |$($arg),*| {
+                $body;
+                $p.borrow().publish_media();
+            });
         }};
     }
     callback!(on_play, |s| play(&s));
@@ -802,7 +859,7 @@ fn bind(ui: &PlayerWindow, state: &Controller, picked: mpsc::Sender<Vec<PathBuf>
             (target == player.current && player.playing)
                 || player
                     .pending_start
-                    .is_some_and(|(index, _)| target == Some(index))
+                    .is_some_and(|pending| pending.playing && target == Some(pending.index))
         };
         if should_pause {
             set_playing(&s, false);
@@ -811,12 +868,7 @@ fn bind(ui: &PlayerWindow, state: &Controller, picked: mpsc::Sender<Vec<PathBuf>
         }
     });
     callback!(on_next, |s| {
-        let next = {
-            let p = s.borrow();
-            p.transport_index()
-                .or(p.selected_track())
-                .and_then(|i| neighbor(i, 1, p.tracks.len()))
-        };
+        let next = next_index(&s.borrow());
         if let Some(i) = next {
             start(&s, i);
         }
@@ -889,6 +941,18 @@ pub fn run() -> Result<()> {
         .renderer_name("software".into())
         .select()?;
     slint::set_xdg_app_id("barflarf")?;
+    let paths = std::env::args_os()
+        .skip(1)
+        .map(std::path::absolute)
+        .collect::<std::io::Result<Vec<_>>>()?;
+    let connection = match mpris::connect() {
+        Ok(connection) => Some(connection),
+        Err(zbus::Error::NameTaken) => return mpris::forward(&paths),
+        Err(err) => {
+            eprintln!("Barflarf MPRIS unavailable: {err}");
+            None
+        }
+    };
     let ui = PlayerWindow::new()?;
     ui::bind_waveform(&ui);
     let storage = Storage::new()?;
@@ -933,6 +997,10 @@ pub fn run() -> Result<()> {
         track_durations: HashMap::new(),
         current: None,
         audio: audio::Audio::default(),
+        media: None,
+        track_serial: 0,
+        volume: 1.0,
+        gain: 1.0,
         playing: false,
         seek_keys: [false; 2],
         last_seek_step: None,
@@ -946,6 +1014,9 @@ pub fn run() -> Result<()> {
         shown_levels: Vec::new(),
         picker_open: false,
     }));
+    if let Some(connection) = connection {
+        mpris::attach(&state, connection)?;
+    }
     let (picked, picker_rx) = mpsc::channel();
     bind(&ui, &state, picked);
     ui.on_analysis_ready({
@@ -959,14 +1030,18 @@ pub fn run() -> Result<()> {
                     p.set_track_duration(&job.0, analysis.duration);
                     p.preview_ready(&job, analysis);
                 }
-                if let Some((index, stamp)) = p.pending_start
+                if let Some(PendingStart {
+                    index,
+                    stamp,
+                    playing,
+                }) = p.pending_start
                     && p.tracks[index] == job.0
                     && stamp == job.1
                 {
                     p.cancel_pending_start();
                     match result
                         .context("Cannot analyze track for normalization")
-                        .and_then(|data| p.load(index, stamp, &data))
+                        .and_then(|data| p.load(index, stamp, &data, playing))
                     {
                         Ok(()) => started = true,
                         Err(err) => {
@@ -978,6 +1053,7 @@ pub fn run() -> Result<()> {
                     }
                 }
             }
+            p.publish_media();
             drop(p);
             if started {
                 sync_playback(&state);
@@ -992,6 +1068,7 @@ pub fn run() -> Result<()> {
             for paths in picker_rx.try_iter() {
                 p.add(paths);
             }
+            p.publish_media();
         }
     });
     ui.set_file_drops_enabled(true);
@@ -1005,6 +1082,7 @@ pub fn run() -> Result<()> {
             let mut player = state.borrow_mut();
             let before = player.tracks.len();
             player.add(paths.map(Path::to_path_buf).collect());
+            player.publish_media();
             player.tracks.len() > before
         }
     });
@@ -1027,19 +1105,22 @@ pub fn run() -> Result<()> {
         for i in 0..p.tracks.len() {
             p.queue(i);
         }
+        p.publish_media();
     }
     let config = state.borrow().storage.config.clone();
     let defaults = ui::default_colors(&ui);
     let weak = ui.as_weak();
+    let config_state = Rc::clone(&state);
     let apply = move || {
         let settings = Config::parse(&fs::read_to_string(&config).unwrap_or_default());
         let colors = settings.colors;
-        let previous = std::mem::replace(&mut state.borrow_mut().config, settings);
+        let previous = std::mem::replace(&mut config_state.borrow_mut().config, settings);
         if previous.colors != colors {
             ui::apply_colors(&weak.unwrap(), defaults, colors);
         }
     };
     apply();
+    open_files(&state, paths);
     let config_timer = Timer::default();
     config_timer.start(TimerMode::Repeated, Duration::from_millis(500), apply);
     slint::run_event_loop()?;
